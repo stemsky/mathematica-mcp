@@ -137,12 +137,19 @@ async def _run_live_scenario(
         result = await session.call_tool(name, args)
         tools_used.append(name)
         text = "".join(getattr(block, "text", "") for block in result.content)
-        if first_useful_ms is None and not result.isError and _useful(text):
+        if first_useful_ms is None and not result.model_dump(by_alias=True)["isError"] and _useful(text):
             first_useful_ms = (time.monotonic() - start) * 1000
         return text or "(no text output)"
 
     if provider == "anthropic":
-        tools = [{"name": t.name, "description": t.description or "", "input_schema": t.inputSchema} for t in mcp_tools]
+        tools = [
+            {
+                "name": t.name,
+                "description": t.description or "",
+                "input_schema": t.model_dump(by_alias=True)["inputSchema"],
+            }
+            for t in mcp_tools
+        ]
         messages: list[dict] = [{"role": "user", "content": scenario["prompt"]}]
         for _ in range(MAX_TURNS):
             resp = _anthropic_turn(model, messages, tools)
@@ -160,7 +167,11 @@ async def _run_live_scenario(
         tools = [
             {
                 "type": "function",
-                "function": {"name": t.name, "description": t.description or "", "parameters": t.inputSchema},
+                "function": {
+                    "name": t.name,
+                    "description": t.description or "",
+                    "parameters": t.model_dump(by_alias=True)["inputSchema"],
+                },
             }
             for t in mcp_tools
         ]

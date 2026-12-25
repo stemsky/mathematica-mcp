@@ -15,11 +15,11 @@ import asyncio
 import json
 
 import pytest
-from mcp.server.fastmcp import Image
 
 import mathematica_mcp.cache as cache
 from mathematica_mcp import server as srv
 from mathematica_mcp.connection import MathematicaConnection
+from mathematica_mcp.mcp_compat import Image
 
 
 @pytest.fixture

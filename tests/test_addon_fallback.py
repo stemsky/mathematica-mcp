@@ -89,7 +89,7 @@ def _install_cold_sentinel(monkeypatch, stdout="COLD"):
     """Wire the cold wolframscript path to a sentinel stdout."""
     monkeypatch.setattr("mathematica_mcp.lazy_wolfram_tools._find_wolframscript", lambda: "/fake/wolframscript")
     monkeypatch.setattr(
-        S.subprocess,
+        S.wolfram_process,
         "run",
         lambda *a, **k: types.SimpleNamespace(returncode=0, stdout=stdout, stderr=""),
     )

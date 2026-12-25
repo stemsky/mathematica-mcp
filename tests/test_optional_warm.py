@@ -28,11 +28,15 @@ def _parser(text):
 
 
 def _tool_fns(register, **kwargs):
-    from mcp.server.fastmcp import FastMCP
+    # Exercise the optional registrars without reaching into SDK-private managers.
+    functions = {}
 
-    m = FastMCP("test-optional-warm")
-    register(m, **kwargs)
-    return {name: tool.fn for name, tool in m._tool_manager._tools.items()}
+    def record(fn):
+        functions[fn.__name__] = fn
+        return fn
+
+    register(SimpleNamespace(tool=lambda: record), **kwargs)
+    return functions
 
 
 def _symbol_kwargs(lookup=None):
@@ -57,7 +61,7 @@ class _Calls:
 def warm_eval(monkeypatch):
     """Intercept the funnel boundary: session.evaluate_wl returns a warm result.
 
-    Any subprocess.run during the call is a regression back to the cold path.
+    Any child process during the call is a regression back to the cold path.
     """
     calls = _Calls()
 
@@ -75,7 +79,7 @@ def warm_eval(monkeypatch):
         raise AssertionError(f"cold subprocess spawned: {args!r}")
 
     monkeypatch.setattr(S, "evaluate_wl", fake_evaluate_wl, raising=False)
-    monkeypatch.setattr(subprocess, "run", no_subprocess)
+    monkeypatch.setattr(subprocess, "Popen", no_subprocess)
     return calls
 
 

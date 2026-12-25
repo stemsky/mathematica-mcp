@@ -12,6 +12,8 @@ import zlib
 from dataclasses import dataclass
 from typing import Any
 
+from . import wolfram_process
+
 logger = logging.getLogger("mathematica_mcp.session")
 
 _kernel_session: Any = None
@@ -263,12 +265,9 @@ def find_wolfram_kernel() -> str | None:
     elif system == "Windows":
         program_files = os.environ.get("PROGRAMFILES", "C:\\Program Files")
         for version in ["15.1", "15.0", "15", "14.2", "14.1", "14.0", "13.3", "13.2", "13.1", "13.0"]:
-            potential_paths.append(
-                os.path.join(
-                    program_files,
-                    f"Wolfram Research\\Mathematica\\{version}\\WolframKernel.exe",
-                )
-            )
+            for product in ("Wolfram", "Mathematica", "Wolfram Engine"):
+                root = os.path.join(program_files, "Wolfram Research", product, version)
+                potential_paths.extend(os.path.join(root, exe) for exe in ("WolframKernel.exe", "MathKernel.exe"))
     elif system == "Linux":
         for version in ["15.1", "15.0", "15", "14.2", "14.1", "14.0", "13.3", "13.2", "13.1", "13.0"]:
             potential_paths.append(f"/usr/local/Wolfram/Mathematica/{version}/Executables/WolframKernel")
@@ -423,12 +422,7 @@ Module[{{startTime, result, messages, timing, response, outInput, outFull="", ou
     start_time = time.time()
     _note_cold_execution()
     try:
-        result = subprocess.run(
-            [wolframscript, "-code", wrapped_code],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
+        result = wolfram_process.run(wolframscript, wrapped_code, timeout)
         python_timing = int((time.time() - start_time) * 1000)
         output = result.stdout.strip()
 
@@ -519,7 +513,7 @@ Module[{{startTime, result, messages, timing, response, outInput, outFull="", ou
 def get_kernel_session():
     global _kernel_session, _use_wolframscript, _last_kernel_health_check, _session_starting, _boot_retry_after
 
-    if _use_wolframscript:
+    if _use_wolframscript or wolfram_process.stopping.is_set():
         return None
 
     # A recent transient boot failure armed a cooldown: skip the ~13s boot retry
@@ -527,7 +521,7 @@ def get_kernel_session():
     if _kernel_session is None and time.monotonic() < _boot_retry_after:
         return None
 
-    if _kernel_session is not None:
+    if _kernel_session is not None and not _session_starting:
         if time.monotonic() - _last_kernel_health_check < KERNEL_HEALTH_CHECK_INTERVAL:
             _note_activity()
             return _kernel_session
@@ -556,6 +550,8 @@ def get_kernel_session():
     # call can't both boot a kernel. Double-check under the lock: another thread
     # may have finished creating (or flipped to permanent-cold) while we waited.
     with _session_create_lock:
+        if wolfram_process.stopping.is_set():
+            return None
         if _kernel_session is not None:
             _note_activity()
             return _kernel_session
@@ -585,10 +581,16 @@ def get_kernel_session():
             _session_starting = True
             try:
                 _kernel_session = WolframLanguageSession(kernel_path)
+                if wolfram_process.stopping.is_set():
+                    close_kernel_session()
+                    return None
                 # Stamp activity before start()/evaluate() so the reaper never sees a
                 # fresh session as stale during its ~12s startup (belt to _session_starting).
                 _note_activity()
                 _kernel_session.start()
+                if wolfram_process.stopping.is_set():
+                    close_kernel_session()
+                    return None
                 _kernel_session.evaluate(wlexpr("1+1"))
             finally:
                 _session_starting = False
@@ -601,6 +603,8 @@ def get_kernel_session():
             logger.info(f"Kernel session ready: {kernel_path}")
             return _kernel_session
         except Exception as e:
+            if wolfram_process.stopping.is_set():
+                return None
             # Transient boot failure (license contention, front end still
             # launching): do NOT latch permanent-cold. Terminate any half-started
             # session (a failed .start()/.evaluate() leaves the object dangling)
@@ -668,9 +672,14 @@ def _warm_session_ready() -> bool:
 def close_kernel_session():
     global _kernel_session, _last_kernel_health_check, _use_wolframscript, _boot_retry_after
     if _kernel_session is not None:
+        session, _kernel_session = _kernel_session, None
         with contextlib.suppress(Exception):
-            _kernel_session.terminate()
-        _kernel_session = None
+            session.terminate()
+            # terminate() signals the controller; its worker actually kills the
+            # process. Wait for that worker, including daemon prewarm threads.
+            controller = getattr(session, "kernel_controller", None)
+            if controller is not None and controller.is_alive():
+                controller.join(timeout=1.0)
         _last_kernel_health_check = 0.0
         logger.info("Closed kernel session")
     # An explicit close/restart is an explicit retry request: clear both the
@@ -821,6 +830,27 @@ def _try_addon_eval(code: str, timeout: int) -> WLResult | None:
     return WLResult(text=text.strip(), success=True, execution_method="addon")
 
 
+def _evaluate_bounded(session, expr, timeout: int):
+    """Backstop WL TimeConstrained when native I/O does not yield to aborts."""
+    from concurrent.futures import TimeoutError as FutureTimeout
+
+    if wolfram_process.stopping.is_set() or getattr(session, "stopped", False) is True:
+        raise RuntimeError("Kernel session stopped")
+    evaluate_future = getattr(session, "evaluate_future", None)
+    if evaluate_future is None:
+        return session.evaluate(expr)
+    try:
+        # Give the kernel two seconds to deliver its own timeout sentinel.
+        return evaluate_future(expr).result(timeout=timeout + 2)
+    except FutureTimeout:
+        # The controller is still busy. Do not replay the expression on a new
+        # kernel: it could have applied side effects before timing out.
+        logger.warning("Kernel did not respond to TimeConstrained; closing the stalled session")
+        if session is _kernel_session:
+            close_kernel_session()
+        return "$Aborted"
+
+
 def evaluate_wl(code: str, timeout: int = 60, *, allow_addon_fallback: bool = False) -> WLResult:
     """Evaluate a WL expression (typically one returning an Association), warm first.
 
@@ -857,7 +887,7 @@ def evaluate_wl(code: str, timeout: int = 60, *, allow_addon_fallback: bool = Fa
                 f"ToString[TimeConstrained[(\n{code}\n), {int(timeout)}, $Aborted], OutputForm, PageWidth -> Infinity]"
             )
             with _session_eval_lock:
-                text = session.evaluate(wlexpr(wrapped))
+                text = _evaluate_bounded(session, wlexpr(wrapped), timeout)
             if isinstance(text, str):
                 if text.strip() == "$Aborted":
                     return WLResult(
@@ -885,12 +915,7 @@ def evaluate_wl(code: str, timeout: int = 60, *, allow_addon_fallback: bool = Fa
         )
     _note_cold_execution()
     try:
-        proc = subprocess.run(
-            [wolframscript, "-code", code],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-        )
+        proc = wolfram_process.run(wolframscript, code, timeout)
     except subprocess.TimeoutExpired:
         return WLResult(
             text="",
@@ -966,12 +991,7 @@ Module[{{result, img}},
 
     _note_cold_execution()
     try:
-        result = subprocess.run(
-            [wolframscript, "-code", rasterize_code],
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
+        result = wolfram_process.run(wolframscript, rasterize_code, 60)
         output = result.stdout.strip()
 
         if "success" in output and os.path.exists(temp_path):
@@ -1186,7 +1206,7 @@ Module[{{res, msgs, imgPath = "{wl_raster_path}", didRaster = False}},
         # collides with the Association the Module returns on success.
         guarded_code = f'TimeConstrained[(\n{eval_code}\n), {int(timeout)}, "$Aborted"]'
         with _session_eval_lock:
-            combined_result = session.evaluate(wlexpr(guarded_code))
+            combined_result = _evaluate_bounded(session, wlexpr(guarded_code), timeout)
         timing_ms = int((time.time() - start_time) * 1000)
 
         if isinstance(combined_result, str) and combined_result.strip() == "$Aborted":

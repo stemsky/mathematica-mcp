@@ -15,6 +15,8 @@ from pathlib import Path
 import pytest
 
 from mathematica_mcp import server as srv
+from mathematica_mcp.lazy_wolfram_tools import _wl_string
+from mathematica_mcp.wolfram_process import ascii_wl
 
 ADDON = Path(__file__).resolve().parents[1] / "addon" / "MathematicaMCP.wl"
 
@@ -51,7 +53,7 @@ def test_addon_source_has_protocol_and_guards():
 
     from mathematica_mcp.connection import ADDON_PROTOCOL_VERSION
 
-    wl = ADDON.read_text()
+    wl = ADDON.read_text(encoding="utf-8")
     # Lockstep, not a hardcoded literal: the addon's protocol version must equal
     # the Python client's expectation, whatever it currently is.
     m = re.search(r"\$MCPProtocolVersion = (\d+)", wl)
@@ -66,7 +68,7 @@ def test_addon_source_has_protocol_and_guards():
 # ---- live guard behavior (headless, no frontend needed) --------------------
 
 _PROBE = f"""
-Get["{ADDON}"];
+Get[{_wl_string(ADDON.as_posix())}];
 opts = MathematicaMCP`Private`mcpNotebookOptions[<|"title" -> "T"|>];
 Print["HAS_CHATBAR=", MemberQ[opts, HoldPattern[ShowChatbar -> False]]];
 Print["PROTOCOL=", MathematicaMCP`Private`$MCPProtocolVersion];
@@ -97,7 +99,7 @@ def _run_probe(force_v14: bool) -> str:
     else:
         env.pop("MMCP_FORCE_V14", None)
     out = subprocess.run(
-        ["wolframscript", "-code", _PROBE],
+        ["wolframscript", "-code", ascii_wl(_PROBE)],
         capture_output=True,
         text=True,
         timeout=120,

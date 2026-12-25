@@ -254,22 +254,12 @@ class TestLookupSymbolsFastPath:
         """No subprocess is spawned when index is populated."""
         _populate_index()
 
-        import subprocess as sp
-
-        original_run = sp.run
-        call_count = 0
-
-        def tracking_run(*args, **kwargs):
-            nonlocal call_count
-            call_count += 1
-            return original_run(*args, **kwargs)
-
-        with patch.object(sp, "run", tracking_run):
+        with patch("subprocess.Popen") as spawn:
             from mathematica_mcp.server import _lookup_symbols_in_kernel
 
             _lookup_symbols_in_kernel("Sin")
 
-        assert call_count == 0, "subprocess.run should not be called when index is available"
+        spawn.assert_not_called()
 
     def test_fallback_errors_when_no_runtime(self):
         """When index is empty and the warm funnel is unavailable, returns error.

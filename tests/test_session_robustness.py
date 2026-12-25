@@ -132,7 +132,7 @@ def test_cold_rasterize_is_counted(monkeypatch):
         stderr = ""
 
     monkeypatch.setattr(LW, "_find_wolframscript", lambda: "/usr/bin/wolframscript")
-    monkeypatch.setattr(S.subprocess, "run", lambda *a, **k: _Proc())
+    monkeypatch.setattr(S.wolfram_process, "run", lambda *a, **k: _Proc())
 
     S.reset_cold_execution_count()
     S._rasterize_via_wolframscript("Graphics[{}]")

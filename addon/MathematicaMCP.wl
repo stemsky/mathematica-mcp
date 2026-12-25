@@ -47,9 +47,16 @@ StartMCPServer[] := Module[{},
     Return[$MCPListener]
   ];
   
-  $MCPListener = SocketListen[{ $MCPHost, $MCPPort },
-    handleConnection,
-    HandlerFunctionsKeys -> {"SourceSocket", "DataBytes"}
+  (* Socket callbacks do not inherit a dynamically scoped UsingFrontEnd.
+     Restore it only if the listener was started with a front end attached. *)
+  With[{hadFrontEnd = TrueQ[$Notebooks]},
+    $MCPListener = SocketListen[{ $MCPHost, $MCPPort },
+      Function[packet, If[hadFrontEnd && !TrueQ[$Notebooks],
+        UsingFrontEnd[handleConnection[packet]],
+        handleConnection[packet]
+      ]],
+      HandlerFunctionsKeys -> {"SourceSocket", "DataBytes"}
+    ]
   ];
   
   If[FailureQ[$MCPListener],
@@ -83,6 +90,12 @@ MCPServerStatus[] := <|
 (* ============================================================================ *)
 (* CONNECTION HANDLER                                                           *)
 (* ============================================================================ *)
+
+(* RawJSON ExportString can be a byte string, not Unicode. Decoding the
+   explicit bytes once avoids double-encoding non-ASCII titles and paths. *)
+responseJSON[value_] := ByteArrayToString[
+  ExportByteArray[value, "RawJSON", "Compact" -> True], "UTF-8"
+];
 
 handleConnection[assoc_Association] := Module[
   {socket, dataBytes, bufferKey, existing, newChunk, combined, messages, responseStrs},
@@ -137,9 +150,9 @@ handleConnection[assoc_Association] := Module[
           processCommand[request]
         ];
         
-        responseStr = Quiet[Check[ExportString[response, "RawJSON", "Compact" -> True], None]];
+        responseStr = Quiet[Check[responseJSON[response], None]];
         If[responseStr === None || !StringQ[responseStr],
-          responseStr = Quiet[Check[ExportString[jsonSanitize[response], "RawJSON", "Compact" -> True], None]];
+          responseStr = Quiet[Check[responseJSON[jsonSanitize[response]], None]];
         ];
         If[responseStr === None || !StringQ[responseStr],
           responseStr = "{\"status\":\"error\",\"message\":\"Failed to serialize response\"}";
@@ -157,7 +170,7 @@ handleConnection[assoc_Association] := Module[
   
   If[Length[responseStrs] > 0,
     debugLog["Sending: " <> StringTake[StringJoin[responseStrs], UpTo[200]]];
-    BinaryWrite[socket, StringToByteArray[StringJoin[responseStrs]]];
+    BinaryWrite[socket, StringToByteArray[StringJoin[responseStrs], "UTF-8"]];
   ];
 ];
 

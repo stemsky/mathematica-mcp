@@ -2,6 +2,15 @@
 
 All notable changes to this project will be documented in this file.
 
+## Unreleased
+
+### Fixed
+
+- Support the MCP Python SDK 2.x public `MCPServer` and `Image` APIs without dropping v1 compatibility. Read SDK models by their JSON aliases at protocol boundaries. No tool names or arguments changed.
+- Detect unified Wolfram 15 kernels on Windows, honor `MATHEMATICA_WOLFRAMSCRIPT_PATH`, and preserve non-ASCII checkout names and backslashes in Wolfram source and TOML paths. Reinstall the addon so only notebook kernels start its listener.
+- Preserve UTF-8 notebook titles in addon responses and restore an explicitly attached `UsingFrontEnd` context when handling socket requests.
+- Release the local kernel and interrupt outstanding WolframScript subprocesses when stdio closes. Bound blocked kernel I/O even if the Wolfram `TimeConstrained` guard cannot interrupt it.
+
 ## [1.1.2] - 2026-07-06
 
 ### Fixed

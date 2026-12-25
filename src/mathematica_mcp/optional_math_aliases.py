@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from typing import Literal
 
-from mcp.server.fastmcp import FastMCP
+from .mcp_compat import MCPServer
 
 
-def register_math_alias_tools(mcp: FastMCP, execute_code) -> None:
+def register_math_alias_tools(mcp: MCPServer, execute_code) -> None:
     @mcp.tool()
     async def mathematica_integrate(
         expression: str,

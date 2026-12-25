@@ -293,7 +293,7 @@ class TestCleanupTemplating:
         cleanup_params = _template_params(cleanup_params, tmp_path)
         mock_adapter(cleanup_step["tool"], cleanup_params)
 
-        assert received_params["save_path"] == str(tmp_path / "saved.nb")
+        assert Path(received_params["save_path"]) == tmp_path / "saved.nb"
         assert "{tmp_path}" not in received_params["save_path"]
 
 
@@ -314,7 +314,8 @@ class TestRunnerMechanics:
 
     def test_template_params_recursive(self):
         """_template_params should recurse through nested structures."""
-        # This tests the contract — actual function will be in the runner
+        from test_corpus_runner import _template_params
+
         params = {
             "path": "{tmp_path}/output.csv",
             "nested": {"file": "{tmp_path}/inner.txt"},
@@ -323,19 +324,10 @@ class TestRunnerMechanics:
         }
         tmp = Path("/fake/tmp")
 
-        def _template_params(p, tmp_path):
-            if isinstance(p, dict):
-                return {k: _template_params(v, tmp_path) for k, v in p.items()}
-            if isinstance(p, list):
-                return [_template_params(v, tmp_path) for v in p]
-            if isinstance(p, str) and "{tmp_path}" in p:
-                return p.replace("{tmp_path}", str(tmp_path))
-            return p
-
         result = _template_params(params, tmp)
-        assert result["path"] == "/fake/tmp/output.csv"
-        assert result["nested"]["file"] == "/fake/tmp/inner.txt"
-        assert result["list"][0] == "/fake/tmp/a"
+        assert Path(result["path"]) == tmp / "output.csv"
+        assert Path(result["nested"]["file"]) == tmp / "inner.txt"
+        assert Path(result["list"][0]) == tmp / "a"
         assert result["list"][1] == "no_template"
         assert result["code"] == "1+1"
 

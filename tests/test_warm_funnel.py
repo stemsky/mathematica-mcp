@@ -82,7 +82,7 @@ def test_warm_exception_falls_back_to_cold(monkeypatch):
     monkeypatch.setattr(S, "get_kernel_session", lambda: _Boom(None))
     monkeypatch.setattr("mathematica_mcp.lazy_wolfram_tools._find_wolframscript", lambda: "/fake/wolframscript")
     monkeypatch.setattr(
-        S.subprocess,
+        S.wolfram_process,
         "run",
         lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="<|success -> True|>", stderr=""),
     )
@@ -101,7 +101,7 @@ def test_cold_when_no_session(monkeypatch):
     monkeypatch.setattr(S, "get_kernel_session", lambda: None)
     monkeypatch.setattr("mathematica_mcp.lazy_wolfram_tools._find_wolframscript", lambda: "/fake/wolframscript")
     monkeypatch.setattr(
-        S.subprocess,
+        S.wolfram_process,
         "run",
         lambda *a, **k: types.SimpleNamespace(returncode=0, stdout="42", stderr=""),
     )
@@ -118,7 +118,7 @@ def test_cold_nonzero_exit_is_failure(monkeypatch):
     monkeypatch.setattr(S, "get_kernel_session", lambda: None)
     monkeypatch.setattr("mathematica_mcp.lazy_wolfram_tools._find_wolframscript", lambda: "/fake/wolframscript")
     monkeypatch.setattr(
-        S.subprocess,
+        S.wolfram_process,
         "run",
         lambda *a, **k: types.SimpleNamespace(returncode=1, stdout="", stderr="Syntax error"),
     )
@@ -136,7 +136,7 @@ def test_cold_timeout(monkeypatch):
     def _raise(*a, **k):
         raise subprocess.TimeoutExpired(cmd="wolframscript", timeout=1)
 
-    monkeypatch.setattr(S.subprocess, "run", _raise)
+    monkeypatch.setattr(S.wolfram_process, "run", _raise)
 
     result = S.evaluate_wl("Pause[999]", timeout=1)
 

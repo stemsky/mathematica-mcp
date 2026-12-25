@@ -9,8 +9,6 @@ import re
 from collections.abc import Callable
 from typing import Any, Literal
 
-from mcp.server.fastmcp import FastMCP, Image
-
 from .cache import (
     _query_cache,
     bump_kernel_epoch,
@@ -27,7 +25,7 @@ from .cache import (
     get_cached_expression as _get_cached,
 )
 from .config import FEATURES
-from .connection import get_mathematica_connection
+from .connection import close_connection, get_mathematica_connection
 from .constants import ExecutionPath as _EP
 from .error_analyzer import analyze_messages, format_error_for_llm
 from .guidance import (
@@ -46,6 +44,7 @@ from .guidance import (
     read_notebook_doc,
     write_cell_doc,
 )
+from .mcp_compat import Image, MCPServer
 from .session import (
     clear_raster_cache,
     close_kernel_session,
@@ -69,9 +68,26 @@ from .transport_classification import (
 logging.basicConfig(level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s")
 logger = logging.getLogger("mathematica_mcp")
 
-mcp = FastMCP(
+
+@contextlib.asynccontextmanager
+async def _server_lifespan(_server):
+    # asyncio.run waits for to_thread workers *before* returning from mcp.run.
+    # Interrupt those workers on transport EOF, not only at interpreter exit.
+    from . import wolfram_process
+
+    wolfram_process.stopping.clear()
+    try:
+        yield {}
+    finally:
+        wolfram_process.shutdown()
+        close_connection()
+        close_kernel_session()
+
+
+mcp = MCPServer(
     "mathematica-mcp",
     instructions=build_server_instructions(FEATURES),
+    lifespan=_server_lifespan,
 )
 _CORE_TOOL_REGISTRY: list[tuple[str, Callable[..., Any]]] = []
 

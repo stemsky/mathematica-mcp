@@ -21,9 +21,9 @@ From the **mathematica-mcp** root directory:
 wolframscript -file addon/install.wl
 ```
 
-This adds the package to your `~/Library/Wolfram/Kernel/init.m` (macOS) or `%APPDATA%\Wolfram\Kernel\init.m` (Windows) so the server starts automatically when Mathematica launches.
+This writes a loader to `~/Library/Wolfram/Kernel/init.m` (macOS) or `%APPDATA%\Wolfram\Kernel\init.m` (Windows). The loader points to this checkout; reinstall it after moving the directory. It runs only with `$Notebooks` enabled, so a private computational kernel cannot take the frontend port.
 
-**After installation, restart Mathematica** for the changes to take effect.
+**After installation, restart your notebook kernel** and evaluate a cell. On Windows, launch Wolfram 15 with `WolframNB.exe`. A running desktop alone may not have started a kernel yet. A listener started explicitly inside `UsingFrontEnd` also keeps frontend access during socket callbacks.
 
 ### Manual Load
 
@@ -163,20 +163,7 @@ Response:
 
 ## Uninstallation
 
-Remove the auto-load from init.m:
-```bash
-# Edit ~/Library/Wolfram/Kernel/init.m (macOS)
-# Remove the MathematicaMCP section
-```
-
-Or in Mathematica:
-```mathematica
-$initPath = FileNameJoin[{$UserBaseDirectory, "Kernel", "init.m"}];
-content = Import[$initPath, "Text"];
-newContent = StringReplace[content,
-  RegularExpression["(?s)\\n*\\(\\* MathematicaMCP.*?StartMCPServer\\[\\];\\n"] -> ""];
-Export[$initPath, newContent, "Text"];
-```
+Back up `$UserBaseDirectory/Kernel/init.m`. Remove only the `(* MathematicaMCP - Auto-load for LLM control *)` marker and the following `If[TrueQ[$Notebooks], ...]` line. Older installers wrote separate `Get` and `StartMCPServer[]` lines there instead. Leave unrelated initialization code intact. Restart the kernel or call `StopMCPServer[]` to end the current listener.
 
 ## Evaluation Architecture
 

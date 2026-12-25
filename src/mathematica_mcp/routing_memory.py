@@ -409,10 +409,9 @@ class RoutingMemory:
                 ):
                     self._breaker_state[breaker_key] = "open"
                     self._tripped_at[breaker_key] = time.monotonic()
-                elif outcome != AttemptOutcome.INFRA_ERROR:
+                elif outcome != AttemptOutcome.INFRA_ERROR and breaker_key in self._breaker_state:
                     # Any non-infra-error outcome clears the breaker
-                    if breaker_key in self._breaker_state:
-                        self._breaker_state[breaker_key] = "closed"
+                    self._breaker_state[breaker_key] = "closed"
         except Exception:
             logger.debug("routing_memory record_transport_attempt failed", exc_info=True)
 

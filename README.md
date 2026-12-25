@@ -85,6 +85,14 @@ Done - ask your agent for a plot.
 
 Manual installation, per-client configuration details, and troubleshooting live in the **[Installation Guide](docs/installation.md)**.
 
+### Windows, Wolfram 15 and current MCP clients
+
+This checkout supports the MCP Python SDK 2.x (`MCPServer`) and retains an SDK 1.x (`FastMCP`) import path. It has been tested with SDK 2.4.1, Pydantic 2.14.4, wolframclient 1.4.0 and Mathematica 15.0.1 on Windows. Use the checkout rather than an older published wheel to get these fixes.
+
+Run `uv sync --locked --python 3.12`, then use the absolute path to `.venv/Scripts/python.exe` with `args: ["-m", "mathematica_mcp"]`. No editor setup command is required. The default `lean` profile exposes 12 tools. For clients that probe before connecting, set `MATHEMATICA_PREWARM=0` to defer the local kernel until the first calculation. See the [generic stdio configuration](docs/installation.md#generic-stdio-client-windows-and-wolfram-15).
+
+For live notebooks only, run `wolframscript -file addon/install.wl` from the checkout and restart your Wolfram notebook kernel. A private headless kernel no longer claims the front end’s addon port.
+
 ---
 
 ## The lean default

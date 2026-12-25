@@ -1,9 +1,9 @@
 from __future__ import annotations
 
-from mcp.server.fastmcp import FastMCP
+from .mcp_compat import MCPServer
 
 
-def register_function_repository_tools(mcp: FastMCP, *, parse_wolfram_association) -> None:
+def register_function_repository_tools(mcp: MCPServer, *, parse_wolfram_association) -> None:
     @mcp.tool()
     async def search_function_repository(query: str, max_results: int = 10) -> str:
         """Search the Wolfram Function Repository."""
@@ -87,7 +87,7 @@ Module[{{fn, result}},
         return await _run_wl_parsed(load_code, parse_wolfram_association, timeout=60)
 
 
-def register_data_repository_tools(mcp: FastMCP, *, parse_wolfram_association) -> None:
+def register_data_repository_tools(mcp: MCPServer, *, parse_wolfram_association) -> None:
     @mcp.tool()
     async def search_data_repository(query: str, max_results: int = 10) -> str:
         """Search the Wolfram Data Repository."""

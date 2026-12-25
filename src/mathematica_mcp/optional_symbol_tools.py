@@ -4,11 +4,11 @@ import json
 import re
 from typing import Literal
 
-from mcp.server.fastmcp import FastMCP
+from .mcp_compat import MCPServer
 
 
 def register_symbol_lookup_tools(
-    mcp: FastMCP,
+    mcp: MCPServer,
     *,
     lookup_symbols_in_kernel,
     hydrate_usage,

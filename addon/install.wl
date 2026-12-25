@@ -11,33 +11,46 @@ If[$MCPPackagePath === "", $MCPPackagePath = Directory[]];
 $MCPPackageFile = FileNameJoin[{$MCPPackagePath, "MathematicaMCP.wl"}];
 $InitPath = FileNameJoin[{$UserBaseDirectory, "Kernel", "init.m"}];
 
+(* WolframScript 15 on Windows can expose local-code-page bytes as Latin-1
+   characters in $InputFileName. Only repair a missing path, never a valid one. *)
+If[$OperatingSystem === "Windows" && !FileExistsQ[$MCPPackageFile],
+  repaired = Quiet @ Check[FromCharacterCode[ToCharacterCode[$MCPPackageFile], $SystemCharacterEncoding], $Failed];
+  If[StringQ[repaired] && FileExistsQ[repaired], $MCPPackageFile = repaired];
+];
+
 If[!FileExistsQ[$MCPPackageFile],
   Print["Error: MathematicaMCP.wl not found at: ", $MCPPackageFile];
   Exit[1]
 ];
 
 initContent = If[FileExistsQ[$InitPath], Import[$InitPath, "Text"], ""];
-If[!StringQ[initContent], initContent = ""];
+If[!StringQ[initContent], Print["Cannot read existing init.m: ", $InitPath]; Exit[1]];
 
 $MCPPackageFileNormalized = StringReplace[$MCPPackageFile, "\\" -> "/"];
+(* The kernel may read init.m with a local Windows code page. Emit a WL string
+   literal using only ASCII; do not load the GUI listener in headless kernels. *)
+$MCPPackageLiteral = ToString[$MCPPackageFileNormalized, InputForm, CharacterEncoding -> "ASCII"];
 loadCode = StringJoin[
   "\n\n(* MathematicaMCP - Auto-load for LLM control *)\n",
-  "Quiet @ Get[\"", $MCPPackageFileNormalized, "\"];\n",
-  "MathematicaMCP`StartMCPServer[];\n"
+  "If[TrueQ[$Notebooks], Quiet @ Get[", $MCPPackageLiteral,
+  "]; MathematicaMCP`StartMCPServer[]];\n"
 ];
 
-(* Idempotent rewrite: drop every line of any previous MathematicaMCP section
-   (the comment, Get[...], and StartMCPServer[] lines all contain the string
-   "MathematicaMCP"), then append the fresh loader. *)
-wasConfigured = StringContainsQ[initContent, "MathematicaMCP"];
-cleanedLines = Select[StringSplit[initContent, "\n"], !StringContainsQ[#, "MathematicaMCP"] &];
-cleanedContent = StringTrim[StringRiffle[cleanedLines, "\n"], RegularExpression["[\\n\\s]+$"]];
+(* Replace only the installer-owned loader, preserving unrelated user code. *)
+loaderPattern = RegularExpression[
+  "(?m)^\\(\\* MathematicaMCP - Auto-load for LLM control \\*\\)\\r?\\n" <>
+  "(?:Quiet @ Get\\[.*?\\];\\r?\\nMathematicaMCP`StartMCPServer\\[\\];|" <>
+  "If\\[TrueQ\\[\\$Notebooks\\], Quiet @ Get\\[.*?\\]; MathematicaMCP`StartMCPServer\\[\\]\\];)\\r?\\n?"
+];
+wasConfigured = StringContainsQ[initContent, loaderPattern];
+cleanedContent = StringReplace[initContent, loaderPattern -> ""];
+cleanedContent = StringReplace[cleanedContent, RegularExpression["[\\r\\n]+$"] -> ""];
 
 If[!DirectoryQ[DirectoryName[$InitPath]],
   CreateDirectory[DirectoryName[$InitPath]]
 ];
 
-Export[$InitPath, cleanedContent <> loadCode, "Text"];
+If[Export[$InitPath, cleanedContent <> loadCode, "Text"] === $Failed, Exit[1]];
 
 If[wasConfigured,
   Print["=== MathematicaMCP Updated ==="];

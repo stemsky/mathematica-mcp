@@ -165,9 +165,8 @@ def _verify_artifact_exists(oracle: Oracle, result: NormalizedResult) -> tuple[b
                 return False, f"Artifact file missing: {art.path}"
             if os.path.getsize(art.path) == 0:
                 return False, f"Artifact file empty: {art.path}"
-        elif art.kind == "image" and art.data is not None:
-            if len(art.data) == 0:
-                return False, "Image artifact has empty data"
+        elif art.kind == "image" and art.data is not None and len(art.data) == 0:
+            return False, "Image artifact has empty data"
     return True, f"{len(result.artifacts)} artifact(s) present"
 
 

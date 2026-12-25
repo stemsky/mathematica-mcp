@@ -223,6 +223,36 @@ def test_default_profile_is_lean():
     assert default_tools == LEAN_TOOLS
 
 
+async def test_lean_stdio_roundtrip():
+    """Use the public SDK client against the actual module entry point, offline."""
+    from mcp import ClientSession, StdioServerParameters, stdio_client
+
+    params = StdioServerParameters(
+        command=sys.executable,
+        args=["-m", "mathematica_mcp"],
+        cwd=str(REPO_ROOT),
+        env={"PYTHONPATH": str(SRC_ROOT), "MATHEMATICA_PREWARM": "0", "PYTHONUTF8": "1"},
+    )
+    async with stdio_client(params) as (reader, writer), ClientSession(reader, writer) as client:
+        if hasattr(client, "discover"):
+            await client.discover()
+        else:
+            await client.initialize()
+        listing = await client.list_tools()
+        tools = {t.name: t.model_dump(by_alias=True) for t in listing.tools}
+        assert tools.keys() == LEAN_TOOLS
+        assert all(t["inputSchema"]["type"] == "object" for t in tools.values())
+        assert tools["evaluate"]["inputSchema"]["properties"]["target"]["default"] == "kernel"
+        result = await client.call_tool(
+            "read_notebook_file",
+            {"path": str(REPO_ROOT / "tests" / "fixtures" / "complex_notebook.nb"), "mode": "outline"},
+        )
+        assert not result.model_dump(by_alias=True)["isError"]
+        body = json.loads(result.content[0].text)
+        assert body["success"] and body["backend"] == "python_syntax"
+        assert body["section_count"] > 0
+
+
 def test_full_profile_matches_baseline():
     full_tools = set(_tool_names({"MATHEMATICA_PROFILE": "full"}))
     assert full_tools == FULL_TOOLS

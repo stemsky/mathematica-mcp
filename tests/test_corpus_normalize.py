@@ -103,7 +103,7 @@ class TestNormalizeDict:
 class TestNormalizeImage:
     def test_image_object(self):
         try:
-            from mcp.server.fastmcp import Image
+            from mathematica_mcp.mcp_compat import Image
         except ImportError:
             import pytest
 

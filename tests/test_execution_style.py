@@ -121,7 +121,7 @@ class TestResponseDetail:
             tools = await mcp.list_tools()
             for tool in tools:
                 if tool.name == "execute_code":
-                    return tool.inputSchema
+                    return tool.model_dump(by_alias=True)["inputSchema"]
             raise AssertionError("execute_code tool not found")
 
         schema = asyncio.run(_load_schema())

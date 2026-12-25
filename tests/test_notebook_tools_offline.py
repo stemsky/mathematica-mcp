@@ -54,7 +54,7 @@ def test_convert_notebook_markdown_avoids_subprocess(monkeypatch):
     def explode(*args, **kwargs):
         raise AssertionError("subprocess path should not be used for markdown")
 
-    monkeypatch.setattr("subprocess.run", explode)
+    monkeypatch.setattr("subprocess.Popen", explode)
 
     result = json.loads(asyncio.run(convert_notebook("Integration.nb", "markdown")))
 

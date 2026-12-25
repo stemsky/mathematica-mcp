@@ -445,7 +445,8 @@
       "value": true
     },
     "required_capabilities": [
-      "wolfram_runtime"
+      "wolfram_runtime",
+      "live_addon"
     ]
   },
   {
@@ -466,7 +467,8 @@
       "value": false
     },
     "required_capabilities": [
-      "wolfram_runtime"
+      "wolfram_runtime",
+      "live_addon"
     ]
   },
   {
@@ -646,7 +648,8 @@
     "min_profile": "math",
     "backend": "server_tool",
     "required_capabilities": [
-      "wolfram_runtime"
+      "wolfram_runtime",
+      "live_addon"
     ],
     "steps": [
       {

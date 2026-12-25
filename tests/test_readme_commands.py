@@ -42,8 +42,9 @@ def _make_isolated_home(tmp_path: Path) -> Path:
     (home / "mcp").mkdir(parents=True, exist_ok=True)
 
     target = home / "mcp" / "mathematica-mcp"
-    # symlink to repo root so README paths work unchanged
-    target.symlink_to(REPO_ROOT, target_is_directory=True)
+    # Avoid requiring Windows symlink privileges when no example uses this alias.
+    if "~/mcp/mathematica-mcp" in README_PATH.read_text(encoding="utf-8"):
+        target.symlink_to(REPO_ROOT, target_is_directory=True)
     return home
 
 

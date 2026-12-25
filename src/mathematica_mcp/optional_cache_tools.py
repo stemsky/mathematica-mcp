@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import json
 
-from mcp.server.fastmcp import FastMCP
+from .mcp_compat import MCPServer
 
 
 def register_cache_tools(
-    mcp: FastMCP,
+    mcp: MCPServer,
     *,
     cache_expression_fn,
     get_cached_expression_fn,

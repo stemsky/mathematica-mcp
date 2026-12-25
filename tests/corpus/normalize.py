@@ -40,7 +40,7 @@ def normalize(response: Any, tool_name: str | None = None) -> NormalizedResult:
     """Normalize any tool response into a NormalizedResult."""
     # Image objects (rasterize_expression, screenshot_notebook, screenshot_cell)
     try:
-        from mcp.server.fastmcp import Image
+        from mathematica_mcp.mcp_compat import Image
 
         if isinstance(response, Image):
             return NormalizedResult(

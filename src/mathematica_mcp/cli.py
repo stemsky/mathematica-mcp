@@ -184,10 +184,13 @@ def get_addon_dir() -> Path:
 
 def find_wolframscript() -> Path | None:
     """Find wolframscript executable."""
-    # Check PATH first
-    ws = shutil.which("wolframscript")
+    from .lazy_wolfram_tools import _find_wolframscript
+
+    ws = _find_wolframscript()
     if ws:
         return Path(ws)
+    if os.environ.get("MATHEMATICA_WOLFRAMSCRIPT_PATH"):
+        return None
 
     # Common locations
     system = get_system()
@@ -205,6 +208,8 @@ def find_wolframscript() -> Path | None:
         ]
     elif system == "Windows":
         candidates = [
+            r"C:\Program Files\Wolfram Research\WolframScript\wolframscript.exe",
+            r"C:\Program Files\Wolfram Research\Wolfram\15.0\wolframscript.exe",
             r"C:\Program Files\Wolfram Research\Mathematica\14.0\wolframscript.exe",
             r"C:\Program Files\Wolfram Research\Wolfram Engine\14.0\wolframscript.exe",
         ]
@@ -392,21 +397,15 @@ def install_addon(wolframscript: Path, addon_dir: Path) -> bool:
 
 def generate_toml_config(server_name: str, use_uvx: bool = True, profile: str | None = None) -> str:
     """Generate TOML config for Codex CLI."""
-    if use_uvx:
-        launcher = resolve_launcher("uvx")
-        config = f"""
-[mcp_servers.{server_name}]
-command = "{launcher}"
-args = ["mathematica-mcp-full"]
-"""
-    else:
-        launcher = resolve_launcher("uv")
-        pkg_dir = get_package_dir()
-        config = f'''
-[mcp_servers.{server_name}]
-command = "{launcher}"
-args = ["--directory", "{pkg_dir}", "run", "mathematica-mcp-full"]
-'''
+    # Quote Windows paths as TOML basic strings, including literal backslashes.
+    launcher = resolve_launcher("uvx" if use_uvx else "uv")
+    args = [] if use_uvx else ["--directory", str(get_package_dir()), "run"]
+    args.append("mathematica-mcp-full")
+    config = (
+        f"\n[mcp_servers.{server_name}]\n"
+        f"command = {json.dumps(launcher, ensure_ascii=False)}\n"
+        f"args = {json.dumps(args, ensure_ascii=False)}\n"
+    )
 
     if profile:
         config += f'env = {{ MATHEMATICA_PROFILE = "{profile}" }}\n'
@@ -447,7 +446,7 @@ def update_toml_config(
     """Update TOML config file for Codex CLI."""
     existing_content = ""
     if config_path.exists():
-        existing_content = config_path.read_text()
+        existing_content = config_path.read_text(encoding="utf-8")
 
     # Generate new TOML section (our server only; the official one is handled
     # separately below so a re-run stays idempotent).
@@ -455,7 +454,7 @@ def update_toml_config(
     section_pattern = re.compile(rf"(?ms)^\[mcp_servers\.{re.escape(server_name)}\]\n.*?(?=^\[|\Z)")
 
     if section_pattern.search(existing_content):
-        updated_content = section_pattern.sub(new_section.rstrip() + "\n\n", existing_content, count=1)
+        updated_content = section_pattern.sub(lambda _: new_section.rstrip() + "\n\n", existing_content, count=1)
     else:
         updated_content = existing_content
         if updated_content and not updated_content.endswith("\n"):
@@ -479,7 +478,7 @@ def update_toml_config(
         updated_content = updated_content.rstrip() + "\n\n" + official_section
 
     try:
-        config_path.write_text(updated_content)
+        config_path.write_text(updated_content, encoding="utf-8")
         success(f"Updated {config_path}")
         return True
     except Exception as e:

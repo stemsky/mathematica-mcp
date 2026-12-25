@@ -2,11 +2,11 @@ from __future__ import annotations
 
 import json
 
-from mcp.server.fastmcp import FastMCP
+from .mcp_compat import MCPServer
 
 
 def register_telemetry_tools(
-    mcp: FastMCP,
+    mcp: MCPServer,
     *,
     get_usage_stats,
     reset_stats,

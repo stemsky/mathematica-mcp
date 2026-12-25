@@ -553,8 +553,8 @@ class TestSingleSubprocessGraphics:
 
     def test_wolframscript_single_subprocess_for_graphics(self, monkeypatch):
         """_execute_via_wolframscript with render_graphics=True must call
-        subprocess.run exactly once, not twice."""
-        import subprocess as sp
+        the subprocess helper at most once, not twice."""
+        from mathematica_mcp import wolfram_process as sp
 
         call_count = {"n": 0}
         original_run = sp.run
@@ -574,9 +574,8 @@ class TestSingleSubprocessGraphics:
 
     def test_wolframscript_render_false_no_image(self, monkeypatch):
         """render_graphics=False must not produce image_path."""
-        import subprocess as sp
-
         import mathematica_mcp.lazy_wolfram_tools as lwt
+        from mathematica_mcp import wolfram_process as sp
 
         # Mock wolframscript to return simple JSON output
         mock_output = '{"output":"42","output_inputform":"42","output_fullform":"","output_tex":"","messages":"{}","timing_ms":10,"failed":false,"image_path":"","is_graphics":false}'

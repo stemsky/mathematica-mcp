@@ -49,8 +49,11 @@ class MathematicaConnection:
 
         try:
             self._socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            self._socket.settimeout(SOCKET_TIMEOUT)
+            # Windows can spend two seconds on each refused loopback connect.
+            # This is only the connection attempt, not a limit on evaluation.
+            self._socket.settimeout(0.5 if self.host in {"localhost", "127.0.0.1"} else SOCKET_TIMEOUT)
             self._socket.connect((self.host, self.port))
+            self._socket.settimeout(SOCKET_TIMEOUT)
             self._last_error = ""
             self._next_retry_at = 0.0
             self._recv_buffer.clear()
@@ -60,11 +63,14 @@ class MathematicaConnection:
             logger.error(f"Failed to connect to Mathematica: {e}")
             self._last_error = str(e)
             self._next_retry_at = time.monotonic() + self.retry_backoff_seconds
-            self._socket = None
+            self._close_socket_on_error()
             return False
 
     def disconnect(self):
         if self._socket:
+            # Wake any worker blocked in recv without stopping the GUI kernel.
+            with contextlib.suppress(OSError, AttributeError):
+                self._socket.shutdown(socket.SHUT_RDWR)
             with contextlib.suppress(Exception):
                 self._socket.close()
             self._socket = None

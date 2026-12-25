@@ -152,7 +152,7 @@ uv sync
 
 ### Step 2: Install Mathematica Addon
 
-**CRITICAL**: This addon allows the server to communicate with the Wolfram Kernel.
+The addon is required for live notebook tools, not for standalone kernel computations or offline notebook reading. Back up any customized `$UserBaseDirectory/Kernel/init.m` before installing.
 
 ```bash
 wolframscript -file addon/install.wl
@@ -174,6 +174,38 @@ StartMCPServer[]
 ```
 
 ### Step 4: Configure Your Editor
+
+#### Generic stdio client (Windows and Wolfram 15)
+
+Use a checkout containing these fixes, not an older published wheel. In the repository root, run `uv sync --locked --python 3.12` (add `--extra dev` for tests). Point your client at the environment directly. `python -m mathematica_mcp` starts stdio; there is no `serve` or `mcp` subcommand. Replace the example paths and system drive with your own. For clients that use an `mcpServers` map, this is the value of one entry:
+
+```json
+{
+  "command": "D:\\work\\mathematica-mcp\\.venv\\Scripts\\python.exe",
+  "args": [
+    "-m",
+    "mathematica_mcp"
+  ],
+  "cwd": "D:\\work\\mathematica-mcp",
+  "env": {
+    "PYTHONIOENCODING": "utf-8",
+    "PYTHONUTF8": "1",
+    "SYSTEMDRIVE": "C:",
+    "MATHEMATICA_PROFILE": "lean",
+    "MATHEMATICA_PREWARM": "0",
+    "MATHEMATICA_KERNEL_PATH": "C:\\Program Files\\Wolfram Research\\Wolfram\\15.0\\WolframKernel.exe",
+    "MATHEMATICA_WOLFRAMSCRIPT_PATH": "C:\\Program Files\\Wolfram Research\\Wolfram\\15.0\\wolframscript.exe"
+  }
+}
+```
+
+- **Environment:** keep `SystemRoot`, `PATH`, `TEMP`, `TMP`, `USERPROFILE`, `APPDATA` and `LOCALAPPDATA` from the signed-in user. In a minimal Windows environment the tested Wolfram installation also needed `SYSTEMDRIVE`; without it even an activated installation reported a license error. All `env` values are strings. If the client does not accept `cwd`, omit it and use absolute notebook paths.
+- **Discovery:** `MATHEMATICA_KERNEL_PATH` selects a kernel executable, not the notebook UI. Automatic detection includes the unified `Wolfram` directory as well as older `Mathematica` installations. `MATHEMATICA_WOLFRAMSCRIPT_PATH` overrides `PATH` for the cold fallback. These are paths to executables, without embedded shell quotes.
+- **Probes:** `MATHEMATICA_PREWARM=0` defers kernel startup to the first computation. This avoids consuming another license seat when a client starts a short-lived negotiation process. Without the override, prewarm runs in the background. Allow for kernel startup in the first tool timeout, not just in the connection timeout.
+- **Notebook control:** the server does not launch an interactive desktop. Start Wolfram 15 (`WolframNB.exe`) and evaluate a cell in a new notebook to start a local kernel if needed. After installing or moving the checkout, rerun the addon installer and restart that kernel. Check `status()` for `connection_mode: addon` and addon protocol `4`. Without it, kernel computation and offline notebook parsing still work, but live notebook tools do not.
+- **Sessions:** each stdio process can own a separate local kernel. The addon on `127.0.0.1:9881` belongs to one front-end kernel. Several clients targeting it share kernel state; use `session_id` to select separate notebooks, not to isolate variables. Closing stdio stops owned workers, not the user’s front end.
+
+The MCP Python SDK 2.x renamed `FastMCP` to `MCPServer`, moved `Image`, and changed Python model attributes to snake case. The wire names remain `inputSchema` and `isError`. This checkout uses the public v2 API with a fallback for v1. Tested with Python 3.12.9 and 3.14.0, MCP and mcp-types 2.4.1, Pydantic 2.14.4, wolframclient 1.4.0 and Wolfram 15.0.1. Existing SDK 1.25.0 installations can use the legacy handshake. The MCP protocol negotiated with the client is independent of the addon protocol.
 
 Choose your editor below. First, get the **absolute path** to the repository:
 ```bash

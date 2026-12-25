@@ -69,11 +69,13 @@ async def test_live_notebook_fe_roundtrip():
     if not _addon_reachable():
         pytest.skip(f"no addon on {DEFAULT_HOST}:{DEFAULT_PORT}")
 
-    created = json.loads(await srv.notebooks(action="create", title="LeanLiveThrowaway"))
+    title = "LeanLiveThrowaway-中文"
+    created = json.loads(await srv.notebooks(action="create", title=title))
     nb = created.get("id")
     assert created.get("created") is True and nb
 
     try:
+        assert created["title"] == title  # RawJSON must encode non-ASCII text exactly once.
         wrote = json.loads(await srv.edit_cells(action="write", content="2 + 2", notebook=nb))
         assert wrote.get("error") is None
 

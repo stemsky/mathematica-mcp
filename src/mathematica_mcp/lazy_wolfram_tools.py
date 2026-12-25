@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import json
+import os
 import shutil
 from collections.abc import Awaitable, Callable
 from typing import Literal
@@ -10,8 +11,8 @@ from typing import Literal
 
 @functools.lru_cache(maxsize=1)
 def _find_wolframscript() -> str | None:
-    """Locate wolframscript on PATH. Result is cached across calls."""
-    return shutil.which("wolframscript")
+    """An explicit executable takes precedence over PATH, even in a GUI client."""
+    return shutil.which(os.environ.get("MATHEMATICA_WOLFRAMSCRIPT_PATH") or "wolframscript")
 
 
 def _clear_wolframscript_cache() -> None:

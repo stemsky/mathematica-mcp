@@ -1,0 +1,12 @@
+"""Public high-level server and media types for MCP Python SDK 2 and 1."""
+
+try:
+    from mcp.server.mcpserver import Image, MCPServer
+except ModuleNotFoundError as exc:
+    # Existing SDK 1 installs still work. Do not hide broken SDK 2 dependencies.
+    if exc.name != "mcp.server.mcpserver":
+        raise
+    from mcp.server.fastmcp import FastMCP as MCPServer
+    from mcp.server.fastmcp import Image
+
+__all__ = ["MCPServer", "Image"]

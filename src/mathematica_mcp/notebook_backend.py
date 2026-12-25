@@ -408,9 +408,10 @@ class KernelSemanticBackend:
                 truncation_threshold=truncation_threshold,
             )
 
-        # Escape backslashes for Wolfram string literal
-        wl_path = abs_path.replace("\\", "\\\\")
-        helper_path = self._get_helper_wl_path().replace("\\", "\\\\")
+        from .lazy_wolfram_tools import _wl_string
+
+        wl_path = _wl_string(abs_path)
+        helper_path = _wl_string(self._get_helper_wl_path())
 
         # Include file mtime in the code string so execute_in_kernel's
         # generic cache is invalidated when the notebook file changes.
@@ -424,10 +425,10 @@ class KernelSemanticBackend:
 Module[{{result}},
   (* mtime_ns={mtime_ns} — cache-busting sentinel *)
   If[!TrueQ[$MCPNotebookConverterLoaded],
-    Get["{helper_path}"];
+    Get[{helper_path}];
     $MCPNotebookConverterLoaded = True;
   ];
-  MCPNotebookConverter`MCPExtractNotebook["{wl_path}"]
+  MCPNotebookConverter`MCPExtractNotebook[{wl_path}]
 ]
 """
         result = await asyncio.to_thread(

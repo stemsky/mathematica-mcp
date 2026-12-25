@@ -7,7 +7,8 @@ import time
 import uuid
 from typing import Any
 
-from mcp.server.fastmcp import FastMCP
+from . import wolfram_process
+from .mcp_compat import MCPServer
 
 _computation_jobs: dict[str, dict[str, Any]] = {}
 _computation_jobs_lock = threading.Lock()
@@ -19,7 +20,7 @@ _MAX_JOB_AGE_SECONDS = 3600
 # subprocess so a runaway or crashing computation cannot block or take down the
 # shared warm kernel. Do NOT migrate these tools to session.evaluate_wl;
 # out-of-process isolation is the whole point.
-def register_async_computation_tools(mcp: FastMCP) -> None:
+def register_async_computation_tools(mcp: MCPServer) -> None:
     @mcp.tool()
     async def submit_computation(
         code: str,
@@ -68,12 +69,7 @@ def register_async_computation_tools(mcp: FastMCP) -> None:
 
         def run_computation():
             try:
-                result = subprocess.run(
-                    [wolframscript, "-code", code],
-                    capture_output=True,
-                    text=True,
-                    timeout=timeout,
-                )
+                result = wolfram_process.run(wolframscript, code, timeout)
                 with _computation_jobs_lock:
                     if result.returncode == 0:
                         _computation_jobs[job_id]["status"] = "completed"
