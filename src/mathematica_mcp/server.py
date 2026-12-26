@@ -818,6 +818,21 @@ async def close_notebook(notebook: str | None = None, session_id: str | None = N
     return _json_response(result)
 
 
+def _parse_cell_box_data(value: object) -> str | None:
+    """Parse serialized notebook boxes, leaving callers their raw text on failure."""
+    if not isinstance(value, str) or not value.lstrip().startswith("BoxData["):
+        return None
+    try:
+        from .notebook_parser import BoxDataParser
+
+        parsed = BoxDataParser(mode="wolfram").parse(value)
+        # BoxData stores line breaks as literal '\n' tokens between RowBoxes; the
+        # parser also joins list elements with newlines, leaving standalone \n lines.
+        return re.sub(r"(?:\r?\n)+\\n(?:\r?\n)+", "\n", parsed.strip()).strip("\n")
+    except Exception:
+        return None
+
+
 @_tool("notebook_primary")
 async def get_cells(
     notebook: str | None = None,
@@ -839,6 +854,14 @@ async def get_cells(
             "include_content": include_content,
         },
     )
+    if isinstance(result, dict) and isinstance(cells := result.get("cells"), list):
+        for cell in cells:
+            if isinstance(cell, dict):
+                preview = _parse_cell_box_data(cell.get("content_preview"))
+                if preview is not None:
+                    cell["content_preview"] = preview
+                if isinstance(cell.get("content_preview"), str):
+                    cell["content_preview"] = cell["content_preview"].replace("\n", " ").replace("\r", "").replace("\t", " ")[:200]
     return _json_response(result)
 
 
@@ -853,6 +876,10 @@ async def get_cell_content(
         "get_cell_content",
         {"cell_id": cell_id, "notebook": notebook, "session_id": session_id},
     )
+    if isinstance(result, dict) and result.get("error") is None:
+        content = _parse_cell_box_data(result.get("content"))
+        if content is not None:
+            result["content"] = content
     return _json_response(result)
 
 
@@ -1928,7 +1955,13 @@ async def notebooks(
     session_id: str | None = None,
     show_chatbar: bool = False,
 ) -> str:
-    """Manage notebooks. action: list | info | create(title, show_chatbar) | open(path) | save | close | export(path). format: save=Notebook|PDF|HTML|TeX, export=PDF|HTML|TeX|Markdown."""
+    """Manage notebooks. action: list | info | create(title, show_chatbar) | open(path) | save(path, notebook, format) | close | export(path).
+
+    With action="save" and format="Notebook", path saves the live notebook and binds its
+    window to that .nb file. Omit path only to save an already opened or previously
+    saved notebook in place. A new unsaved notebook or a non-Notebook format requires path.
+    format: save=Notebook|PDF|HTML|TeX, export=PDF|HTML|TeX|Markdown.
+    """
     if action == "list":
         return await get_notebooks()
     if action == "info":
@@ -2011,7 +2044,10 @@ async def edit_cells(
     position: Literal["After", "Before", "End", "Beginning"] = "After",
     session_id: str | None = None,
 ) -> str:
-    """Edit notebook cells. action: write(content, style, position) | delete(cell_id)."""
+    """Edit notebook cells. action: write(content, style, position) | delete(cell_id).
+
+    Input and Code cells are written as BoxData for native syntax highlighting.
+    """
     if action == "write":
         if content is None:
             return _json_response({"success": False, "error": "write requires content"})

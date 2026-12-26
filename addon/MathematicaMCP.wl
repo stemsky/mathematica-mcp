@@ -355,12 +355,10 @@ resolveSyncMode[params_] := Module[{sync, refresh},
 
 jsonSanitize[value_] := Module[{v = value, sanitizedStr},
   Which[
-    AssociationQ[v], AssociationMap[jsonSanitize, v],
+    AssociationQ[v], Map[jsonSanitize, v],
     ListQ[v], jsonSanitize /@ v,
     v === None || v === Null, Null,
-    StringQ[v], 
-      (* Escape special characters that break JSON *)
-      StringReplace[v, {"\n" -> "\\n", "\r" -> "", "\t" -> "\\t", "\\" -> "\\\\"}],
+    StringQ[v], v,
     TrueQ[v] || v === False, v,
     NumberQ[v] && !MatchQ[v, _Complex], v,
     (* Handle special Mathematica objects that can't serialize directly *)
@@ -491,9 +489,9 @@ cellToAssoc[cell_CellObject, includeContent_: True] := Module[{content, style, c
     Quiet[Check[
       Module[{extracted, str},
         extracted = content /. Cell[c_, ___] :> c;
-        str = ToString[extracted, InputForm];
-        (* Limit length and sanitize *)
-        str = StringTake[str, UpTo[200]];
+        str = If[StringQ[extracted], extracted, ToString[extracted, InputForm]];
+        (* Keep BoxData intact so Python can parse it before capping preview length *)
+        str = StringTake[str, UpTo[20000]];
         StringReplace[str, {"\n" -> " ", "\r" -> "", "\t" -> " "}]
       ],
       "<<content unavailable>>"
@@ -763,17 +761,59 @@ cmdCreateNotebook[params_] := Module[{nb, title, sessionId},
   |>
 ];
 
-cmdSaveNotebook[params_] := Module[{nb, path, format, sessionId},
+cmdSaveNotebook[params_] := Module[
+  {nb, pathRaw, hasPath, format, sessionId, expandedPath, dir, existingFile, savedFile, saveRes, exportRes},
   sessionId = Lookup[params, "session_id", None];
   nb = resolveNotebook[Lookup[params, "notebook", None], sessionId];
-  path = Lookup[params, "path", None];
+  If[!MatchQ[nb, _NotebookObject] || !validNotebookQ[nb],
+    Return[<|"error" -> "No valid notebook found"|>]
+  ];
+
+  pathRaw = Lookup[params, "path", None];
+  hasPath = StringQ[pathRaw] && StringLength[StringTrim[pathRaw]] > 0;
   format = Lookup[params, "format", "Notebook"];
-  
-  If[path =!= None,
-    Export[path, nb, format];
-    <|"saved" -> True, "path" -> path, "format" -> format|>,
-    NotebookSave[nb];
-    <|"saved" -> True, "path" -> NotebookFileName[nb]|>
+  If[!StringQ[format], format = "Notebook"];
+
+  If[hasPath,
+    If[!MemberQ[{"Notebook", "PDF", "HTML", "TeX"}, format],
+      Return[<|"error" -> "Unsupported notebook save format: " <> format|>]
+    ];
+    expandedPath = If[StringStartsQ[pathRaw, "~"],
+      StringReplace[pathRaw, StartOfString ~~ "~" -> $HomeDirectory],
+      pathRaw
+    ];
+    dir = DirectoryName[expandedPath];
+    If[dir =!= "" && !DirectoryQ[dir],
+      Quiet[CreateDirectory[dir, CreateIntermediateDirectories -> True]]
+    ];
+
+    If[format === "Notebook",
+      saveRes = Quiet[Check[NotebookSave[nb, expandedPath], $Failed]];
+      savedFile = Quiet[Check[NotebookFileName[nb], $Failed]];
+      Return[If[saveRes =!= $Failed && FileExistsQ[expandedPath] && StringQ[savedFile],
+        <|"saved" -> True, "path" -> expandedPath, "format" -> "Notebook"|>,
+        <|"error" -> "Failed to save notebook to file: " <> expandedPath|>
+      ]]
+    ];
+
+    exportRes = Quiet[Check[Export[expandedPath, nb, format], $Failed]];
+    Return[If[exportRes =!= $Failed && FileExistsQ[expandedPath],
+      <|"saved" -> True, "path" -> expandedPath, "format" -> format|>,
+      <|"error" -> "Failed to export notebook to file: " <> expandedPath|>
+    ]]
+  ];
+
+  If[format =!= "Notebook",
+    Return[<|"error" -> "format '" <> format <> "' requires an explicit path (notebooks(action='save', path='...', format='" <> format <> "'))"|>]
+  ];
+  existingFile = Quiet[Check[NotebookFileName[nb], $Failed]];
+  If[!StringQ[existingFile],
+    Return[<|"error" -> "Notebook has no file on disk yet (unsaved). Pass path='...' with a .nb file path to save it, e.g. notebooks(action='save', path='D:/notebooks/my-notebook.nb')."|>]
+  ];
+  saveRes = Quiet[Check[NotebookSave[nb], $Failed]];
+  If[saveRes =!= $Failed && FileExistsQ[existingFile],
+    <|"saved" -> True, "path" -> existingFile, "format" -> "Notebook"|>,
+    <|"error" -> "Failed to save notebook to its existing file: " <> existingFile|>
   ]
 ];
 
@@ -843,20 +883,23 @@ cmdGetCells[params_] := Module[{nb, style, cells, sessionId, offset, limit, incl
   |>
 ];
 
-cmdGetCellContent[params_] := Module[{cell, content, nb, sessionId},
+cmdGetCellContent[params_] := Module[{cell, raw, inner, style, nb, sessionId},
   sessionId = Lookup[params, "session_id", None];
   nb = resolveNotebook[Lookup[params, "notebook", None], sessionId];
   cell = resolveCellObject[Lookup[params, "cell_id", None], nb];
   If[!MatchQ[cell, _CellObject],
     Return[<|"error" -> "Invalid cell ID"|>]
   ];
-  
-  content = NotebookRead[cell];
-  jsonSanitize @ <|
+
+  raw = NotebookRead[cell];
+  inner = raw /. Cell[c_, ___] :> c;
+  style = Quiet[Check[CurrentValue[cell, CellStyle], "Unknown"]];
+  If[ListQ[style], style = First[style, "Unknown"]];
+  <|
     "id" -> ToString[cell, InputForm],
-    "style" -> CurrentValue[cell, CellStyle],
-    "content" -> ToString[content /. Cell[c_, ___] :> c, InputForm],
-    "evaluatable" -> CurrentValue[cell, Evaluatable]
+    "style" -> If[StringQ[style], style, ToString[style, InputForm]],
+    "content" -> If[StringQ[inner], inner, ToString[inner, InputForm]],
+    "evaluatable" -> TrueQ[Quiet[CurrentValue[cell, Evaluatable]]]
   |>
 ];
 
@@ -870,7 +913,11 @@ cmdWriteCell[params_] := Module[{nb, content, style, position, cell, syncMode, s
   syncWait = Lookup[params, "sync_wait", 2];
   cellId = newCellId[];
   
-  cell = Cell[content, style, CellID -> cellId];
+  cell = If[MemberQ[{"Input", "Code"}, style],
+    If[!StringQ[content], content = ToString[content, InputForm]];
+    Cell[BoxData[content], style, CellID -> cellId],
+    Cell[content, style, CellID -> cellId]
+  ];
   
   Switch[position,
     "End",
@@ -1240,12 +1287,12 @@ cmdExecuteCodeNotebook[params_] := Module[
 ];
 
 executeCodeNotebookKernel[nb_, code_, timeout_, syncMode_, createdNew_, sessionId_, deterministicSeed_, isolateContext_, syncWait_] := Module[
-  {result, messages, timing, isGraphics, renderAsBoxes, outputCell, inputCellId, inputCellObj, ctx,
+  {result, messages, timing, isGraphics, renderAsBoxes, outputCell, outputBoxes, inputCellId, inputCellObj, ctx,
    parseFailed = False, outputInput, truncatedOutput = False, printCapture = {}},
 
   inputCellId = newCellId[];
   SelectionMove[nb, After, Notebook];
-  NotebookWrite[nb, Cell[code, "Input", CellID -> inputCellId], After];
+  NotebookWrite[nb, Cell[BoxData[code], "Input", CellID -> inputCellId], After];
   inputCellObj = Quiet@Check[First[Cells[nb, CellID -> inputCellId]], None];
 
   ctx = If[TrueQ[isolateContext], getSessionContext[sessionId], None];
@@ -1295,9 +1342,7 @@ executeCodeNotebookKernel[nb_, code_, timeout_, syncMode_, createdNew_, sessionI
   renderAsBoxes = isGraphics || MatchQ[result, _Manipulate | _DynamicModule | _Dynamic | _Animate];
   messages = If[ListQ[messages], messages, {}];
 
-  (* Compute outputInput once; reuse for cell, preview, and response.
-     Truncate if too large — the notebook cell will show truncated output,
-     which is better than crashing with "Response too large". *)
+  (* Cap the InputForm response and the fallback text used if boxing fails. *)
   outputInput = ToString[result, InputForm];
   If[StringLength[outputInput] > $MCPMaxFieldChars,
     outputInput = StringTake[outputInput, $MCPMaxFieldChars];
@@ -1306,13 +1351,17 @@ executeCodeNotebookKernel[nb_, code_, timeout_, syncMode_, createdNew_, sessionI
 
   outputCell = Which[
     result === $Aborted,
-      Cell["$Aborted (* computation exceeded timeout *)", "Output", GeneratedCell -> True],
+      Cell[BoxData["$Aborted (* computation exceeded timeout *)"], "Output", GeneratedCell -> True],
     result === $Failed,
-      Cell["$Failed", "Output", GeneratedCell -> True],
+      Cell[BoxData["$Failed"], "Output", GeneratedCell -> True],
     renderAsBoxes,
       Cell[BoxData[ToBoxes[result]], "Output", GeneratedCell -> True],
     True,
-      Cell[outputInput, "Output", GeneratedCell -> True]
+      outputBoxes = Quiet[Check[ToBoxes[result, StandardForm], $Failed]];
+      If[MatchQ[outputBoxes, $Failed],
+        Cell[outputInput, "Output", GeneratedCell -> True],
+        Cell[BoxData[outputBoxes], "Output", GeneratedCell -> True]
+      ]
   ];
 
   SelectionMove[nb, After, Notebook];
@@ -1402,7 +1451,7 @@ executeCodeNotebookFrontend[nb_, code_, maxWait_, timeout_, syncMode_, createdNe
 
   inputCellId = newCellId[];
   SelectionMove[nb, After, Notebook];
-  NotebookWrite[nb, Cell[execCode, "Input", CellID -> inputCellId], After];
+  NotebookWrite[nb, Cell[BoxData[execCode], "Input", CellID -> inputCellId], After];
   inputCellObj = Quiet@Check[First[Cells[nb, CellID -> inputCellId]], None];
   cell = If[inputCellObj === None, Last[Cells[nb, CellStyle -> "Input"]], inputCellObj];
 

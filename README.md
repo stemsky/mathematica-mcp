@@ -28,6 +28,8 @@ It runs **beside** the official [Wolfram Local MCP](https://www.wolfram.com/arti
 LLMs can write Wolfram Language, but they cannot run it, see the result, or fix their own mistakes. This server closes that loop:
 
 - **Live notebook control**: the agent creates, edits, evaluates, and screenshots real notebooks in your running Mathematica front end. Interactive content (`Manipulate`, `Dynamic`, sliders) renders as live panels.
+- **Native syntax-highlighted input cells**: `Input` and `Code` cells written via `edit_cells`, `write_cell`, and `evaluate(target="notebook")` are written as `BoxData` so the front end typesets and syntax-colors them like hand-typed code (comments and line breaks preserved).
+- **Bound notebook saving**: `notebooks(action="save", path=...)` uses `NotebookSave` for `.nb` so the live window is bound to that file on disk; omitting `path` saves in place only for notebooks that already have a file on disk (new unsaved notebooks return a clear error asking for `path` instead of silently failing or opening a modal dialog).
 - **Fast by default**: computation runs on a persistent kernel session that starts warming the moment the server launches; calls return in milliseconds, not the ~13 seconds of a cold `wolframscript` start per request.
 - **Self-debugging agents**: Mathematica errors flow back with a `suggested_fix` and, when derivable, a ready-to-run `retry_with` call. No copying red text from the notebook into chat.
 - **Derivation checking**: `verify_derivation` validates a chain of mathematical steps and pinpoints the first invalid one.
