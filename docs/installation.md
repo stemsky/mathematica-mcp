@@ -427,6 +427,49 @@ See the [Technical Reference](technical-reference.md#tool-profiles) for details 
 export MATHEMATICA_TOOLSETS=data_io,graphics_plus,cloud,debug,notebook_files,notebook_edit,symbols,math_aliases,repository,async_jobs,cache
 ```
 
+### Streamable HTTP (HTTP server mode)
+
+By default `python -m mathematica_mcp` serves MCP over **stdio**. To run a persistent local HTTP server that clients connect to by URL, use **Streamable HTTP**:
+
+```powershell
+.\.venv\Scripts\python.exe -m mathematica_mcp serve-http --host 127.0.0.1 --port 8765
+```
+
+Endpoint: `http://127.0.0.1:8765/mcp`; unauthenticated health check: `http://127.0.0.1:8765/healthz`. The server runs until stopped (`Ctrl+C` / SIGINT / SIGTERM exits cleanly with code `0` after running the same kernel cleanup lifespan as stdio).
+
+Key settings (environment variable / CLI flag):
+
+| Setting | Env | Flag | Default |
+|---|---|---|---|
+| Bind host | `MATHEMATICA_HTTP_HOST` | `--host` | `127.0.0.1` (non-loopback requires token) |
+| Bind port | `MATHEMATICA_HTTP_PORT` | `--port` | `8765` (`0` = ephemeral port) |
+| Endpoint path | `MATHEMATICA_HTTP_PATH` | `--path` | `/mcp` |
+| Bearer token | `MATHEMATICA_HTTP_TOKEN` | `--token` | unset (empty = no auth on loopback) |
+| Stateless sessions | `MATHEMATICA_HTTP_STATELESS` | `--stateless` / `--no-stateless` | `false` |
+| JSON responses | `MATHEMATICA_HTTP_JSON_RESPONSE` | `--json-response` | `false` |
+| Session idle timeout | `MATHEMATICA_HTTP_SESSION_IDLE_TIMEOUT` | `--session-idle-timeout` | `1800` seconds (`0`/`none` disables) |
+
+You can also start HTTP without a subcommand by setting `MATHEMATICA_TRANSPORT=http` (or `streamable-http`) in the environment.
+
+Example `mcpServers` entry for HTTP-capable clients:
+
+```json
+{
+  "mcpServers": {
+    "mathematica": {
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_TOKEN_HERE"
+      }
+    }
+  }
+}
+```
+
+(Omit `headers` when no token is configured.) For DSH, use a `transport: streamable-http` row with `url: http://127.0.0.1:8765/mcp`; for Codex, use `url = "..."` plus `bearer_token_env_var` or `http_headers`. Full DSH/Claude/Codex examples and lifecycle semantics are in [README - Streamable HTTP](../README.md#streamable-http-http-transport).
+
+**Notes:** unlike stdio (one Python server process and backend kernel per client), one HTTP server process shares one backend kernel/addon connection across all HTTP sessions. Closing one HTTP session never shuts down the server or other sessions; kernel variables remain shared (`session_id` selects notebook windows).
+
 ### Runtime Tuning
 
 | Variable | Default | Description |
@@ -476,7 +519,7 @@ execute_code(code="myVar = 42", session_id="session1", isolate_context=True)
 
 ### Authentication Token (Optional)
 
-Set `MATHEMATICA_MCP_TOKEN` environment variable for secure connections:
+Set `MATHEMATICA_MCP_TOKEN` environment variable for secure connections to the Mathematica addon TCP socket (port 9881). Note this is separate from `MATHEMATICA_HTTP_TOKEN`, which authenticates MCP clients to the Streamable HTTP listener when running `serve-http`:
 ```bash
 export MATHEMATICA_MCP_TOKEN="your-secret-token"
 ```

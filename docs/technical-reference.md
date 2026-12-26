@@ -977,6 +977,14 @@ Control features via environment variables. Defaults shown are for the `classic`
 |----------|---------|-------------|
 | `MATHEMATICA_HOST` | `localhost` | Host the Python client connects to (addon binds via `$MCPHost`) |
 | `MATHEMATICA_PORT` | `9881` | Port the Python client connects to (addon binds via `$MCPPort`) |
+| `MATHEMATICA_TRANSPORT` | `stdio` | Transport for plain `python -m mathematica_mcp`: `stdio` (default), or `http` / `streamable-http` |
+| `MATHEMATICA_HTTP_HOST` | `127.0.0.1` | Streamable HTTP bind host (`serve-http`); non-loopback hosts require `MATHEMATICA_HTTP_TOKEN` |
+| `MATHEMATICA_HTTP_PORT` | `8765` | Streamable HTTP listener port (separate from addon port `9881`); `0` picks an ephemeral port |
+| `MATHEMATICA_HTTP_PATH` | `/mcp` | Streamable HTTP endpoint path (`/healthz` is reserved for liveness) |
+| `MATHEMATICA_HTTP_TOKEN` | *(none)* | Bearer token required from MCP clients on the Streamable HTTP listener (`Authorization: Bearer ...`); distinct from addon `MATHEMATICA_MCP_TOKEN` |
+| `MATHEMATICA_HTTP_STATELESS` | `false` | Enable stateless Streamable HTTP (`1`/`true` or `--stateless`) |
+| `MATHEMATICA_HTTP_JSON_RESPONSE` | `false` | Use JSON responses instead of SSE streams on HTTP (`1`/`true` or `--json-response`) |
+| `MATHEMATICA_HTTP_SESSION_IDLE_TIMEOUT` | `1800` | Stateful HTTP session idle timeout in seconds (`0`/`none` disables) |
 | `MATHEMATICA_PROFILE` | `lean` | Tool profile: `lean`, `classic`, `math`, `notebook`, or `full` |
 | `MATHEMATICA_TOOLSETS` | *(none)* | Comma-separated opt-in extras for the `lean` profile: `data_io`, `graphics_plus`, `cloud`, `debug`, `notebook_files`, `notebook_edit`, `symbols`, `math_aliases`, `repository`, `async_jobs`, `cache` |
 | `MATHEMATICA_KERNEL_IDLE_TIMEOUT` | `1800` | Seconds of kernel inactivity before idle shutdown (`0` disables) |

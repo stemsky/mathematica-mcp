@@ -105,6 +105,114 @@ Agents see a consolidated **12-tool** surface (~2.9k tokens of schema) instead o
 
 ---
 
+## Streamable HTTP (HTTP transport)
+
+stdio remains the default when you run `python -m mathematica_mcp` with no arguments (existing client setups do not change). To run as a local HTTP service that one or more clients connect to by URL, use **MCP Streamable HTTP** (the modern MCP HTTP transport).
+
+### Start the HTTP server
+
+```powershell
+# With this checkout's virtualenv (recommended for local patched builds):
+.\.venv\Scripts\python.exe -m mathematica_mcp serve-http --host 127.0.0.1 --port 8765
+
+# Or through the console script installed into that environment:
+# .\.venv\Scripts\mathematica-mcp-full.exe serve-http --port 8765
+
+# Or with environment variables only (no subcommand):
+# $env:MATHEMATICA_TRANSPORT = "http"; .\.venv\Scripts\python.exe -m mathematica_mcp
+
+# Show all flags:
+.\.venv\Scripts\python.exe -m mathematica_mcp serve-http --help
+```
+
+Default endpoint: `http://127.0.0.1:8765/mcp`. Liveness endpoint: `GET http://127.0.0.1:8765/healthz` (returns `{"status":"ok",...}`, never requires a token).
+
+Stop with `Ctrl+C` (or a normal SIGINT/SIGTERM/console Ctrl+Break from a process manager). Shutdown runs the same server lifespan cleanup as stdio (`wolfram_process` children stopped, addon socket disconnected, persistent kernel closed) and exits with code `0`. Your open Mathematica front end windows are never closed.
+
+### Authentication and security
+
+- **Loopback by default**: binds `127.0.0.1` and enables the SDK's DNS-rebinding protection (`Host` / `Origin` allowlists for loopback).
+- **Non-loopback requires a token**: binding to `0.0.0.0` or a non-loopback IP/hostname is refused at startup unless a bearer token is set.
+- **Bearer token**: set `MATHEMATICA_HTTP_TOKEN` (preferred, so the secret is not in process command-line arguments) or `--token`. Clients must send `Authorization: Bearer <token>`; missing or wrong tokens receive HTTP `401` with `WWW-Authenticate: Bearer`.
+- **Local proxies**: if the client environment sets `HTTP_PROXY`/`HTTPS_PROXY`, include `127.0.0.1,localhost` in `NO_PROXY` so local HTTP traffic does not go through an external proxy.
+
+### HTTP settings (env and matching `serve-http` flags)
+
+| Setting | Env variable | Default | Meaning |
+|---|---|---|---|
+| Host | `MATHEMATICA_HTTP_HOST` (`--host`) | `127.0.0.1` | Bind address; non-loopback requires token |
+| Port | `MATHEMATICA_HTTP_PORT` (`--port`) | `8765` | TCP port (`0` binds an ephemeral port, useful for tests) |
+| Path | `MATHEMATICA_HTTP_PATH` (`--path`) | `/mcp` | MCP endpoint path (`/healthz` is reserved) |
+| Token | `MATHEMATICA_HTTP_TOKEN` (`--token`) | unset | Static Bearer token; empty/unset = no auth on loopback |
+| Stateless | `MATHEMATICA_HTTP_STATELESS` (`--stateless` / `--no-stateless`) | `false` | Disable `Mcp-Session-Id` session tracking |
+| JSON responses | `MATHEMATICA_HTTP_JSON_RESPONSE` (`--json-response`) | `false` | Return JSON responses instead of SSE streams |
+| Session idle timeout | `MATHEMATICA_HTTP_SESSION_IDLE_TIMEOUT` (`--session-idle-timeout`) | `1800` s | Stateful session idle timeout; `0`/`none` disables |
+| Tool profile | `MATHEMATICA_PROFILE` (`--profile`) | `lean` | `lean`, `classic`, `math`, `notebook`, or `full` |
+| Kernel prewarm | `MATHEMATICA_PREWARM` (`--no-prewarm`) | on | Boot persistent kernel in background at startup |
+| Transport selector | `MATHEMATICA_TRANSPORT` | `stdio` | Set to `http` or `streamable-http` to serve HTTP with plain `python -m mathematica_mcp` |
+
+`--token`, `--host`, `--port`, `--path` etc. override the corresponding environment variables. Non-loopback binding or invalid values fail fast with a clear error before starting the server.
+
+### Connecting clients over HTTP
+
+Start the server first and keep it running (start or open Mathematica 15 separately when you want live notebook tools; kernel math works without a GUI).
+
+**DeepSeek Harness (`cordis.patch.yml` bundle patch)**
+
+```yaml
+- insert:
+    - id: mcp-mathematica-http
+      name: '@deepseek-ai/dsh-mcp-client'
+      config:
+        serverName: mathematica_http
+        transport: streamable-http
+        url: http://127.0.0.1:8765/mcp
+        # If MATHEMATICA_HTTP_TOKEN is set on the server, also add headers:
+        # headers:
+        #   Authorization: !!js '`Bearer ${process.env.MATHEMATICA_HTTP_TOKEN}`'
+        startupTimeoutMs: 60000
+        toolCallTimeoutMs: 360000
+        failOnStartupError: true
+```
+
+**Claude Code / Cursor / Gemini CLI / Antigravity (`mcpServers` JSON)**
+
+```json
+{
+  "mcpServers": {
+    "mathematica": {
+      "url": "http://127.0.0.1:8765/mcp",
+      "headers": {
+        "Authorization": "Bearer YOUR_TOKEN_HERE"
+      }
+    }
+  }
+}
+```
+
+(Omit `headers` if the server has no token. VS Code `mcp.json` uses `"servers"` with `"type": "http"` and `"url"` instead.)
+
+**OpenAI Codex (`~/.codex/config.toml`)**
+
+```toml
+[mcp_servers.mathematica]
+url = "http://127.0.0.1:8765/mcp"
+bearer_token_env_var = "MATHEMATICA_HTTP_TOKEN"
+startup_timeout_sec = 60.0
+tool_timeout_sec = 360.0
+```
+
+(Set `bearer_token_env_var` only if a token is required; or use `http_headers = { Authorization = "Bearer ..." }`.)
+
+### Multi-client semantics over HTTP
+
+- One HTTP server process owns **one shared backend**: all HTTP sessions in that process share the same persistent kernel/addon connection and global kernel variables. The `session_id` tool argument selects notebook windows, not isolated variable namespaces.
+- Closing one client session (HTTP `DELETE`, disconnect, or idle timeout) **only ends that HTTP session** — it does not shut down the kernel or other connected clients. Server-level cleanup runs once when the HTTP server itself stops.
+- Parallel requests from multiple clients are subject to Wolfram kernel evaluation serialization; for independent isolated kernels prefer separate server processes (or stdio per client).
+- In DSH, use `serverName: mathematica` if this HTTP entry replaces your stdio entry, or keep a distinct name such as `mathematica_http` to run both side by side.
+
+---
+
 ## How it compares
 
 Runs **alongside** the official Wolfram Local MCP (`setup <client> --with-official` configures both side by side). The differentiator is live notebook / front-end automation:

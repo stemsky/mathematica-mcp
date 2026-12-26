@@ -819,6 +819,33 @@ def cmd_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_serve_http(args: argparse.Namespace) -> int:
+    """Run the server over MCP Streamable HTTP (CLI flags override env)."""
+    if getattr(args, "profile", None):
+        os.environ["MATHEMATICA_PROFILE"] = args.profile
+    if args.no_prewarm:
+        os.environ["MATHEMATICA_PREWARM"] = "0"
+
+    from .http_transport import HttpServerConfig, run_http
+
+    overrides: dict[str, Any] = {}
+    for key in ("host", "port", "path", "token", "stateless", "json_response"):
+        value = getattr(args, key, None)
+        if value is not None:
+            overrides[key] = value
+    if args.session_idle_timeout is not None:
+        overrides["session_idle_timeout"] = None if args.session_idle_timeout == 0 else args.session_idle_timeout
+
+    try:
+        config = HttpServerConfig.from_env(overrides)
+    except ValueError as exc:
+        error(f"Invalid HTTP configuration: {exc}")
+        return 2
+
+    run_http(config)
+    return 0
+
+
 def main_cli() -> int:
     """Main CLI entry point."""
     parser = argparse.ArgumentParser(
@@ -871,6 +898,51 @@ def main_cli() -> int:
         "--profile", choices=VALID_PROFILES, default=None, help="Tool profile to emit in the printed config"
     )
     config_parser.set_defaults(func=cmd_config)
+
+    # serve-http command (Streamable HTTP transport)
+    http_parser = subparsers.add_parser(
+        "serve-http",
+        help="Serve MCP over Streamable HTTP (default: http://127.0.0.1:8765/mcp)",
+    )
+    http_parser.add_argument("--host", default=None, help="Bind host (default: MATHEMATICA_HTTP_HOST or 127.0.0.1)")
+    http_parser.add_argument(
+        "--port",
+        type=int,
+        default=None,
+        help="Bind port (default: MATHEMATICA_HTTP_PORT or 8765; 0 = ephemeral)",
+    )
+    http_parser.add_argument("--path", default=None, help="MCP endpoint path (default: MATHEMATICA_HTTP_PATH or /mcp)")
+    http_parser.add_argument(
+        "--token",
+        default=None,
+        help="Bearer token (prefer MATHEMATICA_HTTP_TOKEN env so it does not appear in process args)",
+    )
+    http_parser.add_argument(
+        "--stateless",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Stateless HTTP mode (default: MATHEMATICA_HTTP_STATELESS or off)",
+    )
+    http_parser.add_argument(
+        "--json-response",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Return JSON responses instead of SSE streams (default: MATHEMATICA_HTTP_JSON_RESPONSE or off)",
+    )
+    http_parser.add_argument(
+        "--session-idle-timeout",
+        type=float,
+        default=None,
+        help="Stateful session idle timeout in seconds (0 disables; default 1800)",
+    )
+    http_parser.add_argument(
+        "--profile",
+        choices=VALID_PROFILES,
+        default=argparse.SUPPRESS,
+        help="Runtime tool profile override",
+    )
+    http_parser.add_argument("--no-prewarm", action="store_true", help="Disable background kernel prewarm")
+    http_parser.set_defaults(func=cmd_serve_http)
 
     args = parser.parse_args()
 

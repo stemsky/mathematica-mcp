@@ -3184,6 +3184,17 @@ def quickstart() -> str:
 
 
 def main():
+    # Optional HTTP mode (explicit opt-in via MATHEMATICA_TRANSPORT=http).
+    # Default stays stdio with byte-identical startup behavior.
+    transport = os.environ.get("MATHEMATICA_TRANSPORT", "stdio").strip().lower()
+    if transport in ("http", "streamable-http"):
+        from .http_transport import HttpServerConfig, run_http
+
+        run_http(HttpServerConfig.from_env())
+        return
+    if transport not in ("", "stdio"):
+        raise ValueError(f"Unsupported MATHEMATICA_TRANSPORT {transport!r}; expected 'stdio' or 'http'")
+
     # Kick the ~13s kernel boot in the background so the first warm call finds a
     # ready session (see session.prewarm_kernel). Import-time is untouched: this
     # only fires on the real serve path, never when tests/schema dumps import us.

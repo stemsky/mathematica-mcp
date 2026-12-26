@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## Unreleased
 
+### Added
+
+- Add **Streamable HTTP** transport support via `serve-http` (`python -m mathematica_mcp serve-http` or `mathematica-mcp-full serve-http`) and `MATHEMATICA_TRANSPORT=http` / `streamable-http`. Supports `MATHEMATICA_HTTP_HOST`/`PORT`/`PATH` (default `127.0.0.1:8765/mcp`), stateful sessions (default) or `MATHEMATICA_HTTP_STATELESS`, optional `MATHEMATICA_HTTP_JSON_RESPONSE`, configurable session idle timeout, optional Bearer token (`MATHEMATICA_HTTP_TOKEN` / `--token`) with constant-time comparison, and an unauthenticated `/healthz` liveness route. Non-loopback binding without a token is refused; loopback binds get SDK DNS-rebinding protection. Shares the stdio `_server_lifespan` once per server process (closing one HTTP session does not kill the shared kernel) and exits cleanly with code `0` on SIGINT/SIGTERM/Ctrl+Break. Default stdio startup is unchanged.
+
 ### Fixed
 
 - Support the MCP Python SDK 2.x public `MCPServer` and `Image` APIs without dropping v1 compatibility. Read SDK models by their JSON aliases at protocol boundaries. No tool names or arguments changed.

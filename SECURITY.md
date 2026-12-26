@@ -27,8 +27,8 @@ A **local development tool** that bridges MCP-compatible AI agents to a user's o
 LLM Client  ──(MCP stdio)──>  Python Server  ──(TCP localhost:9881)──>  Mathematica Kernel
 ```
 
-1. **LLM Client → Python Server**: MCP stdio protocol. No authentication on this boundary.
-2. **Python Server → Mathematica Addon**: TCP socket on `127.0.0.1:9881` (local-only binding). Not accessible from the network. Optional auth token via `MATHEMATICA_MCP_TOKEN` - set in the Python server's environment, injected into each TCP request, and validated by the addon.
+1. **LLM Client → Python Server**: MCP stdio protocol (default; no authentication on this boundary), or optional **Streamable HTTP** when started with `serve-http` / `MATHEMATICA_TRANSPORT=http`. HTTP binds `127.0.0.1` by default with loopback DNS-rebinding protection and optional `Authorization: Bearer` authentication via `MATHEMATICA_HTTP_TOKEN`. Non-loopback HTTP binding is refused without a bearer token. Like stdio, anyone able to call its tools can execute Wolfram Language with your user privileges.
+2. **Python Server → Mathematica Addon**: TCP socket on `127.0.0.1:9881` (local-only binding). Not accessible from the network. Optional auth token via `MATHEMATICA_MCP_TOKEN` - set in the Python server's environment, injected into each TCP request, and validated by the addon. `MATHEMATICA_MCP_TOKEN` protects this hop only; it does not protect the MCP HTTP listener (use `MATHEMATICA_HTTP_TOKEN` for that).
 3. **Mathematica Kernel**: Full Wolfram Language execution with the user's privileges. No kernel-level sandboxing.
 
 ## Security Controls
@@ -39,7 +39,10 @@ The Mathematica addon binds to `127.0.0.1` only - not `0.0.0.0`. The server is n
 
 ### Authentication
 
-An optional `MATHEMATICA_MCP_TOKEN` environment variable can be set. When configured, every request from the Python server must include a matching token. **Not enabled by default** (local-only access is assumed).
+Two independent tokens exist:
+
+- `MATHEMATICA_MCP_TOKEN` protects the Python → addon TCP socket on `9881`. When configured, every request from the Python server must include a matching token. **Not enabled by default** (local-only access is assumed).
+- `MATHEMATICA_HTTP_TOKEN` protects the optional Streamable HTTP MCP listener (`serve-http`). It is **required** for non-loopback binds and optional on loopback (where local untrusted processes or browsers targeting loopback are still mitigated by loopback binding + DNS-rebinding host checks; set a token on shared machines). Prefer setting it via environment variable rather than `--token` so it does not appear in process command lines. Rotate by changing the value and restarting the HTTP server and updating client configs.
 
 ### Size Limits
 
