@@ -211,6 +211,32 @@ tool_timeout_sec = 360.0
 - Parallel requests from multiple clients are subject to Wolfram kernel evaluation serialization; for independent isolated kernels prefer separate server processes (or stdio per client).
 - In DSH, use `serverName: mathematica` if this HTTP entry replaces your stdio entry, or keep a distinct name such as `mathematica_http` to run both side by side.
 
+### Windows auto-start at user logon
+
+Helper scripts under `scripts/windows/` register a per-user **logon** Scheduled Task named `MathematicaMCP-HTTP` (non-elevated `Interactive` principal, so it runs in your desktop session and can reach a live Mathematica front end). If Scheduled Task registration is not permitted, it falls back to a shortcut in your Startup folder.
+
+- **Windowless launch**: Task Scheduler starts `.venv` `pythonw.exe` (a GUI-subsystem launcher) running `http_supervisor.py`, which starts the HTTP child with `CREATE_NO_WINDOW`. No console windows appear.
+- **Supervision and logs**: `http_supervisor.py` restarts a crashed HTTP child with bounded backoff (`3s` up to `60s`), rotates `logs/server.*.log` (keeps current + `.1` + `.2`), and writes state to `service-state.json`. It defaults `MATHEMATICA_PREWARM=0` so an idle auto-started service holds no Wolfram kernel license until the first kernel call.
+- **Runtime directory**: defaults to a `http-service` folder beside the checkout (`<checkout-parent>/http-service`) so logs and state never dirty the repo. To enable Bearer auth for the auto-started service, write the token into `<runtime-dir>/http-token.txt` and restart the service (token is passed via environment, not command-line args).
+
+```powershell
+$repo = 'D:\path\to\mathematica-mcp'   # replace with your checkout
+
+# Register logon auto-start and start immediately:
+powershell -NoProfile -ExecutionPolicy Bypass -File "$repo\scripts\windows\install-http-autostart.ps1" -StartNow
+
+# Manage service lifecycle (stop is graceful: child runs lifespan cleanup, exit code 0):
+& "$repo\.venv\Scripts\python.exe" "$repo\scripts\windows\http_service_ctl.py" status --runtime-dir "$repo\..\http-service"
+& "$repo\.venv\Scripts\python.exe" "$repo\scripts\windows\http_service_ctl.py" restart --runtime-dir "$repo\..\http-service"
+& "$repo\.venv\Scripts\python.exe" "$repo\scripts\windows\http_service_ctl.py" stop --runtime-dir "$repo\..\http-service"
+& "$repo\.venv\Scripts\python.exe" "$repo\scripts\windows\http_service_ctl.py" start --runtime-dir "$repo\..\http-service"
+
+# Remove auto-start registration and stop the service:
+# powershell -NoProfile -ExecutionPolicy Bypass -File "$repo\scripts\windows\install-http-autostart.ps1" -Uninstall
+```
+
+Note that `stop` uses a graceful flag file (and `start` runs `schtasks /Run` when the Scheduled Task is registered). These scripts only install/manage the HTTP server process; they never modify any agent/client MCP configuration files.
+
 ---
 
 ## How it compares
