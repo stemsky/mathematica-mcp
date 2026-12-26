@@ -488,7 +488,7 @@ cellToAssoc[cell_CellObject, includeContent_: True] := Module[{content, style, c
   contentPreview = If[includeContent && content =!= Null,
     Quiet[Check[
       Module[{extracted, str},
-        extracted = content /. Cell[c_, ___] :> c;
+        extracted = Replace[content, Cell[c_, ___] :> c];
         str = If[StringQ[extracted], extracted, ToString[extracted, InputForm]];
         (* Keep BoxData intact so Python can parse it before capping preview length *)
         str = StringTake[str, UpTo[20000]];
@@ -892,7 +892,8 @@ cmdGetCellContent[params_] := Module[{cell, raw, inner, style, nb, sessionId},
   ];
 
   raw = NotebookRead[cell];
-  inner = raw /. Cell[c_, ___] :> c;
+  (* Strip only the outer Cell; TextData can contain inline Cells. *)
+  inner = Replace[raw, Cell[c_, ___] :> c];
   style = Quiet[Check[CurrentValue[cell, CellStyle], "Unknown"]];
   If[ListQ[style], style = First[style, "Unknown"]];
   <|
@@ -903,22 +904,156 @@ cmdGetCellContent[params_] := Module[{cell, raw, inner, style, nb, sessionId},
   |>
 ];
 
-cmdWriteCell[params_] := Module[{nb, content, style, position, cell, syncMode, syncWait, cellId, sessionId, cellObj},
-  sessionId = Lookup[params, "session_id", None];
-  nb = resolveNotebook[Lookup[params, "notebook", None], sessionId];
+(* Keep the write status in the structured payload, not just the socket error. *)
+writeCellError[message_String] := <|"success" -> False, "written" -> False, "error" -> message|>;
+
+SetAttributes[writeCellGuard, HoldAllComplete];
+writeCellGuard[expr_] := Quiet[CheckAbort[
+  Check[Catch[expr, _, Function[{value, tag}, $Failed]], $Failed],
+  $Failed
+]];
+
+(* MakeBoxes holds its argument completely: no ReleaseHold or HoldForm TagBox
+   on the default typesetting path. *)
+SetAttributes[writeCellHeldBoxes, HoldAllComplete];
+writeCellHeldBoxes[HoldComplete[expr_]] := MakeBoxes[expr, StandardForm];
+
+writeCellFormula[code_String, evaluate_] := Module[{held, value, boxes},
+  held = If[StringTrim[code] === "", $Failed, writeCellGuard[parseHeldCode[code]]];
+  If[!MatchQ[held, HoldComplete[_]],
+    Return[writeCellError["formula must contain valid Wolfram Language syntax"]]
+  ];
+  boxes = If[TrueQ[evaluate],
+    value = writeCellGuard[ReleaseHold[held]];
+    If[value === $Failed || value === $Aborted, Return[writeCellError["formula evaluation failed"]]];
+    writeCellGuard[ToBoxes[value, StandardForm]],
+    With[{expression = held}, writeCellGuard[writeCellHeldBoxes[expression]]]
+  ];
+  If[boxes === $Failed || boxes === $Aborted,
+    writeCellError["could not typeset formula"],
+    BoxData[boxes]
+  ]
+];
+
+writeCellRaw[source_String] := Module[{held, raw},
+  held = writeCellGuard[parseHeldCode[source]];
+  If[!MatchQ[held, HoldComplete[_Cell]],
+    Return[writeCellError["raw must contain a literal Wolfram Language Cell[...] expression"]]
+  ];
+  raw = writeCellGuard[ReleaseHold[held]];
+  If[MatchQ[raw, _Cell] && Length[raw] > 0, raw, writeCellError["could not construct raw Cell content"]]
+];
+
+(* Parts return a decoded String, BoxData to be styled by the caller, a raw
+   Cell, or an error. Only formula and raw payloads enter the WL parser. *)
+writeCellPart[part_String] := part;
+writeCellPart[part_Association] := Module[{kind, fields, supplied, allowed, value, evaluate},
+  kind = Lookup[part, "type", SelectFirst[{"text", "formula", "code", "raw"}, KeyExistsQ[part, #] &]];
+  fields = Switch[kind,
+    "text", {"text"},
+    "formula", {"formula", "code", "content"},
+    "code", {"code"},
+    "raw", {"raw", "expr"},
+    _, Return[writeCellError["unknown segment type; expected text, formula, code, or raw"]]
+  ];
+  supplied = Select[fields, KeyExistsQ[part, #] &];
+  allowed = Join[fields, {"type"}, If[kind === "formula", {"evaluate"}, {}]];
+  If[Length[supplied] =!= 1 || Complement[Keys[part], allowed] =!= {},
+    Return[writeCellError[kind <> " segment requires one of: " <> StringRiffle[fields, ", "] <> "; no other fields allowed"]]
+  ];
+  value = part[First[supplied]];
+  If[!StringQ[value], Return[writeCellError[First[supplied] <> " must be a string"]]];
+  evaluate = Lookup[part, "evaluate", False];
+  If[!MemberQ[{True, False}, evaluate], Return[writeCellError["evaluate must be a boolean"]]];
+  Switch[kind,
+    "text", value,
+    "formula", writeCellFormula[value, evaluate],
+    "code", BoxData[value],
+    "raw", writeCellRaw[value]
+  ]
+];
+writeCellPart[_] := writeCellError["expected a string or a segment object"];
+
+writeCellText[segments_List, style_, cellId_] := Module[{parts, segmentError},
+  If[segments === {}, Return[writeCellError["content segments must not be empty"]]];
+  parts = Catch[
+    MapIndexed[
+      Function[{part, index},
+        With[{piece = writeCellPart[part]},
+          Which[
+            AssociationQ[piece], Throw[writeCellError["segment " <> ToString[First[index]] <> ": " <> piece["error"]], segmentError],
+            MatchQ[piece, _BoxData], Cell[piece, "InlineFormula"],
+            True, piece
+          ]
+        ]
+      ],
+      segments
+    ],
+    segmentError
+  ];
+  If[AssociationQ[parts], parts, Cell[TextData[parts], style, CellID -> cellId]]
+];
+
+writeCellRawOptions[raw_Cell, style_, generatedId_] := Module[{args, idRule, cellId, hasStyle, resolvedStyle},
+  args = List @@ raw;
+  (* Look only at the top-level options, not CellIDs in nested inline Cells. *)
+  idRule = FirstCase[Rest[args], HoldPattern[CellID -> _] | HoldPattern[CellID :> _], None];
+  cellId = If[idRule === None, generatedId, Last[idRule]];
+  If[!IntegerQ[cellId], Return[writeCellError["raw CellID must be an integer"]]];
+  If[idRule === None, AppendTo[args, CellID -> cellId]];
+  hasStyle = Length[args] > 1 && StringQ[args[[2]]];
+  resolvedStyle = If[style =!= Null, style, If[hasStyle, args[[2]], "Text"]];
+  If[hasStyle, args[[2]] = resolvedStyle, args = Insert[args, resolvedStyle, 2]];
+  {Cell @@ args, resolvedStyle, cellId}
+];
+
+cmdWriteCell[params_] := Module[
+  {nb, content, style, position, cell, syncMode, syncWait, cellId, sessionId, cellObj, segments, part, raw},
   content = Lookup[params, "content", ""];
-  style = Lookup[params, "style", "Input"];
+  style = Lookup[params, "style", Null];
+  If[style === None, style = Null];
+  If[style =!= Null && !StringQ[style], Return[writeCellError["style must be a string"]]];
   position = Lookup[params, "position", "After"];
   syncMode = resolveSyncMode[params];
   syncWait = Lookup[params, "sync_wait", 2];
   cellId = newCellId[];
   
-  cell = If[MemberQ[{"Input", "Code"}, style],
-    If[!StringQ[content], content = ToString[content, InputForm]];
-    Cell[BoxData[content], style, CellID -> cellId],
-    Cell[content, style, CellID -> cellId]
+  cell = Which[
+    StringQ[content],
+      If[style === Null, style = "Input"];
+      If[MemberQ[{"Input", "Code", "InlineFormula"}, style],
+        Cell[BoxData[content], style, CellID -> cellId],
+        Cell[content, style, CellID -> cellId]
+      ],
+    ListQ[content] || (AssociationQ[content] && KeyExistsQ[content, "segments"]),
+      If[style === Null, style = "Text"];
+      segments = If[ListQ[content], content, content["segments"]];
+      If[!ListQ[segments] || (AssociationQ[content] && Length[content] =!= 1),
+        Return[writeCellError["content must contain only a segments array"]]
+      ];
+      writeCellText[segments, style, cellId],
+    AssociationQ[content],
+      part = writeCellPart[content];
+      Which[
+        AssociationQ[part], part,
+        MatchQ[part, _Cell],
+          raw = writeCellRawOptions[part, style, cellId];
+          If[AssociationQ[raw], raw, {style, cellId} = Rest[raw]; First[raw]],
+        MatchQ[part, _BoxData],
+          If[style === Null, style = "InlineFormula"];
+          Cell[part, style, CellID -> cellId],
+        True, writeCellError["a standalone content object must contain segments, formula, code, or raw"]
+      ],
+    True, writeCellError["content must be a string, array, or object"]
   ];
   
+  If[AssociationQ[cell], Return[cell]];
+  If[!MatchQ[cell, _Cell], Return[writeCellError["could not construct notebook Cell"]]];
+  (* Resolving a missing notebook can create a window; do it after validation. *)
+  sessionId = Lookup[params, "session_id", None];
+  nb = resolveNotebook[Lookup[params, "notebook", None], sessionId];
+  If[!MatchQ[nb, _NotebookObject], Return[writeCellError["no valid notebook found"]]];
+
   Switch[position,
     "End",
       SelectionMove[nb, After, Notebook];

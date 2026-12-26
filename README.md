@@ -105,6 +105,35 @@ Agents see a consolidated **12-tool** surface (~2.9k tokens of schema) instead o
 - Profiles and toolsets: **[Technical Reference - Tool Profiles](docs/technical-reference.md#tool-profiles)**
 - How it stays fast: **[Technical Reference - Architecture](docs/technical-reference.md#architecture)**
 
+### Write cells with JSON content
+
+Pass structured `content` directly to `edit_cells` with `action: "write"` (or to `write_cell` in the classic/full profile, without `action`). A string keeps its existing behavior and defaults to style `Input`. A nonempty array, or an object `{"segments": [...]}`, defaults to `Text` and mixes literal strings with inline cells:
+
+```json
+{
+  "action": "write",
+  "content": [
+    "Integral: ",
+    {"formula": "Integrate[x^2, x]"},
+    {"text": " and code: "},
+    {"code": "f[x_] := x^2"}
+  ]
+}
+```
+
+Text segments may also be `{"text": "..."}`; an empty string is valid, but an empty segments array is not. `formula` is typeset without evaluation unless `"evaluate": true` is set. `code` keeps its literal source. A single formula or code object defaults to `InlineFormula`. The equivalent tagged objects use `"type": "text"` with `text`, `"type": "formula"` with `code` or `content`, and `"type": "code"` with `code`.
+
+Use `{"raw": "Cell[...]"}` or `{"type": "raw", "expr": "Cell[...]"}` for a trusted literal Wolfram `Cell`, either nested as a segment or as the entire cell. A top-level raw cell keeps its options, existing `CellID`, and style unless you explicitly pass a different `style`:
+
+```json
+{
+  "action": "write",
+  "content": {
+    "raw": "Cell[TextData[{\"A note with \", Cell[BoxData[\"x^2\"], \"InlineFormula\"]}], \"Text\"]"
+  }
+}
+```
+
 ---
 
 ## Streamable HTTP (HTTP transport)

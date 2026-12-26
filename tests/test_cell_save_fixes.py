@@ -24,7 +24,7 @@ def _addon_definition(name: str) -> str:
 
 def test_addon_writes_code_as_boxes():
     write = _addon_definition("cmdWriteCell")
-    assert 'MemberQ[{"Input", "Code"}, style]' in write
+    assert 'MemberQ[{"Input", "Code", "InlineFormula"}, style]' in write
     assert "Cell[BoxData[content], style" in write
     assert "Cell[content, style" in write
 

@@ -7,7 +7,8 @@ import logging
 import os
 import re
 from collections.abc import Callable
-from typing import Any, Literal
+from inspect import getdoc, signature
+from typing import Annotated, Any, Literal
 
 from .cache import (
     _query_cache,
@@ -201,12 +202,32 @@ def _tool(group: str):
     return decorator
 
 
+def _preserve_literal_cell_content(tool: Callable[..., Any]) -> None:
+    """Stop the MCP SDK from pre-decoding literal strings like `[]` or `null`."""
+    from pydantic import PlainValidator, TypeAdapter, WithJsonSchema
+
+    sig = signature(tool)
+    content = sig.parameters["content"]
+    adapter = TypeAdapter(content.annotation)
+    # The SDK leaves str fields alone. Validate and publish the actual union
+    # through Pydantic while keeping str as the field type the SDK inspects.
+    wire_type = Annotated[str, PlainValidator(adapter.validate_python), WithJsonSchema(adapter.json_schema())]
+    tool.__signature__ = sig.replace(
+        parameters=[
+            param.replace(annotation=wire_type) if param is content else param for param in sig.parameters.values()
+        ],
+    )
+
+
 def _register_core_tools() -> None:
     from .telemetry import telemetry_tool
 
     for group, func in _CORE_TOOL_REGISTRY:
         if FEATURES.tool_group_enabled(group):
-            mcp.tool()(telemetry_tool(func.__name__)(func))
+            registered = telemetry_tool(func.__name__)(func)
+            if func in (write_cell, edit_cells):
+                _preserve_literal_cell_content(registered)
+            mcp.tool()(registered)
 
 
 def _json_response(payload: Any) -> str:
@@ -819,7 +840,7 @@ async def close_notebook(notebook: str | None = None, session_id: str | None = N
 
 
 def _parse_cell_box_data(value: object) -> str | None:
-    """Parse serialized notebook boxes, leaving callers their raw text on failure."""
+    """Parse top-level BoxData only; leave TextData (including inline cells) intact."""
     if not isinstance(value, str) or not value.lstrip().startswith("BoxData["):
         return None
     try:
@@ -883,27 +904,39 @@ async def get_cell_content(
     return _json_response(result)
 
 
+def _default_write_cell_style(content: str | list | dict) -> str | None:
+    if isinstance(content, str):
+        return "Input"
+    if isinstance(content, list) or "segments" in content:
+        return "Text"
+    if "raw" in content or content.get("type") == "raw":
+        return None  # Let the addon use the raw Cell's own style.
+    return "InlineFormula"
+
+
 @_tool("notebook_advanced")
 async def write_cell(
-    content: str,
-    style: str = "Input",
+    content: str | list | dict,
+    style: str | None = None,
     notebook: str | None = None,
     position: Literal["After", "Before", "End", "Beginning"] = "After",
     session_id: str | None = None,
     sync: Literal["none", "refresh", "strict"] = "none",
     sync_wait: float = 2,
 ) -> str:
-    """Write a new cell to a notebook without evaluating it.
-
-    NOTE: For executing code, prefer execute_code(code, output_target="notebook")
-    which writes AND evaluates the cell atomically.
+    r"""Pass content as a string (default style Input), a nonempty array of segments or {"segments": [...]}
+    (Text), or a single formula/code object (InlineFormula). Explicit style overrides the default.
+    Examples: ["Integral: ", {"formula": "Integrate[x^2, x]"}, {"text": " Code: "}, {"code": "f[x_] := x^2"}];
+    {"raw": "Cell[\"Methods\", \"Section\"]"} writes a complete Cell, keeping its style unless overridden.
+    Formulas are typeset without evaluation unless "evaluate": true; code preserves its linear source.
+    Tagged segments use "type" with text, formula (code or content), code, or raw (expr). Use raw only for trusted cells.
     """
     result = await _addon_result(
         "write_cell",
         {
             "notebook": notebook,
             "content": content,
-            "style": style,
+            "style": _default_write_cell_style(content) if style is None else style,
             "position": position,
             "session_id": session_id,
             "sync": sync,
@@ -2037,16 +2070,21 @@ async def cells(
 @_tool("lean")
 async def edit_cells(
     action: Literal["write", "delete"],
-    content: str | None = None,
+    content: str | list | dict | None = None,
     cell_id: str | None = None,
-    style: str = "Input",
+    style: str | None = None,
     notebook: str | None = None,
     position: Literal["After", "Before", "End", "Beginning"] = "After",
     session_id: str | None = None,
 ) -> str:
-    """Edit notebook cells. action: write(content, style, position) | delete(cell_id).
+    r"""Edit notebook cells: write(content, style, position) | delete(cell_id).
 
-    Input and Code cells are written as BoxData for native syntax highlighting.
+    String content defaults to Input. A nonempty segments array or {"segments": [...]} defaults to Text;
+    a single formula/code object defaults to InlineFormula. Explicit style overrides the default.
+    Examples: ["Integral: ", {"formula": "Integrate[x^2, x]"}, {"text": " Code: "}, {"code": "f[x_] := x^2"}];
+    {"raw": "Cell[\"Methods\", \"Section\"]"} writes a complete Cell, keeping its style unless overridden.
+    Formulas are typeset without evaluation unless "evaluate": true; code preserves its linear source.
+    Tagged segments use "type" with text, formula (code or content), code, or raw (expr). Use raw only for trusted cells.
     """
     if action == "write":
         if content is None:
@@ -2301,7 +2339,7 @@ async def batch(ops: list[dict[str, Any]]) -> str:
 def _apply_guidance_docs() -> None:
     execute_code.__doc__ = execute_code_doc(FEATURES.default_output_target)
     create_notebook.__doc__ = create_notebook_doc()
-    write_cell.__doc__ = write_cell_doc()
+    write_cell.__doc__ = f"{write_cell_doc().rstrip()}\n\n{getdoc(write_cell)}"
     evaluate_cell.__doc__ = evaluate_cell_doc()
     evaluate_selection.__doc__ = evaluate_selection_doc()
     read_notebook.__doc__ = read_notebook_doc()
