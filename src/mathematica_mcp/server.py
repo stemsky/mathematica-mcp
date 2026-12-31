@@ -6,9 +6,12 @@ import json
 import logging
 import os
 import re
+import struct
 from collections.abc import Callable
 from inspect import getdoc, signature
 from typing import Annotated, Any, Literal
+
+from mcp.types import CallToolResult, TextContent
 
 from .cache import (
     _query_cache,
@@ -45,7 +48,7 @@ from .guidance import (
     read_notebook_doc,
     write_cell_doc,
 )
-from .mcp_compat import Image, MCPServer
+from .mcp_compat import Image, MCPServer, ToolError
 from .session import (
     clear_raster_cache,
     close_kernel_session,
@@ -406,26 +409,52 @@ async def _addon_json(command: str, params: dict | None = None) -> str:
     return _json_response(await _addon_result(command, params))
 
 
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_CELL_ID_HINT = "Pass the exact id from cells(action='list') (get_cells in classic) as cell_id."
+_SCREENSHOT_ADDON_ERRORS = {
+    "Invalid cell ID": f"Invalid cell ID. {_CELL_ID_HINT}",
+    "No notebook found": "No notebook found. Open or select a notebook, or pass its ID as notebook.",
+    "No expression provided": "Pass a Wolfram Language expression to render.",
+    "Failed to evaluate expression": "Failed to evaluate expression. Check its Wolfram Language syntax or evaluate it separately.",
+}
+
+
+def _png_dimensions(png: bytes) -> tuple[int, int]:
+    # The first PNG chunk must be a 13-byte IHDR. Read dimensions without
+    # decoding or rewriting the image, so cache hits report the same bytes.
+    if len(png) >= 33 and png.startswith(_PNG_MAGIC + b"\x00\x00\x00\rIHDR"):
+        width, height = struct.unpack_from(">II", png, 16)
+        if 0 < width < 2**31 and 0 < height < 2**31:
+            return width, height
+    raise ToolError("Invalid or corrupt PNG from Mathematica. Retry the screenshot.")
+
+
 async def _image_from_result(result: dict) -> Image:
-    image_path = result["path"]
+    # The addon can return an error instead of a file. Only relay known,
+    # actionable messages; arbitrary transport/FE errors can include paths.
+    image_path = result.get("path") if isinstance(result, dict) else None
+    if not image_path or not isinstance(image_path, str) or "error" in result or result.get("success") is False:
+        error = result.get("error") if isinstance(result, dict) else None
+        if isinstance(error, str):
+            message = _SCREENSHOT_ADDON_ERRORS.get(error.removeprefix("Mathematica error: "))
+            if message:
+                raise ToolError(message)
+        raise ToolError("Screenshot capture failed. Check the Mathematica connection and retry.")
 
     def _read_and_remove() -> bytes:
-        if not _is_valid_png(image_path):
-            # Clean up invalid file and raise so caller gets a clear error.
-            if os.path.exists(image_path):
-                with contextlib.suppress(OSError):
-                    os.remove(image_path)
-            raise ValueError(f"Invalid or corrupt PNG at {image_path}")
-        with open(image_path, "rb") as f:
-            image_bytes = f.read()
-        os.remove(image_path)
-        return image_bytes
+        try:
+            with open(image_path, "rb") as f:
+                return f.read()
+        except (OSError, ValueError):
+            raise ToolError("Could not read the PNG from Mathematica. Retry the screenshot.") from None
+        finally:
+            # A failed read must still attempt cleanup, without masking its cause.
+            with contextlib.suppress(OSError, ValueError):
+                os.remove(image_path)
 
     image_bytes = await _run_blocking(_read_and_remove)
+    _png_dimensions(image_bytes)
     return Image(data=image_bytes, format="png")
-
-
-_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 
 
 def _is_valid_png(path: str) -> bool:
@@ -2204,8 +2233,9 @@ async def screenshot(
     image_size: int = 400,
     session_id: str | None = None,
     cache: bool = False,
-) -> Image:
-    """Capture a PNG. scope: notebook | cell(cell_id) | expression(expression).
+):
+    """Return a PNG with size text and metadata. scope: notebook | cell(cell_id) | expression(expression).
+    For cell_id, pass the exact id from cells(action="list").
     cache=True reuses the last PNG for notebook/cell scope until an MCP command
     mutates the notebook; may return stale pixels if it changed outside MCP
     (manual edits, Dynamic/Manipulate repaints, scroll/resize). The cache needs a
@@ -2214,30 +2244,46 @@ async def screenshot(
     scope ignores it (already cached at the raster layer)."""
     if scope == "cell":
         if not cell_id:
-            raise ValueError("scope=cell requires cell_id")
+            raise ToolError(f"scope=cell requires cell_id. {_CELL_ID_HINT}")
         if cache:
-            return await _cached_screenshot(
+            image = await _cached_screenshot(
                 ("cell", notebook or "focused", cell_id, session_id),
                 lambda: screenshot_cell(cell_id, notebook, session_id),
             )
-        return await screenshot_cell(cell_id, notebook, session_id)
-    if scope == "expression":
+        else:
+            image = await screenshot_cell(cell_id, notebook, session_id)
+    elif scope == "expression":
         if not expression:
-            raise ValueError("scope=expression requires expression")
-        return await rasterize_expression(expression, image_size)
-    if cache:
-        if notebook is None and session_id is None:
+            raise ToolError("scope=expression requires expression. Pass Wolfram Language code to render.")
+        image = await rasterize_expression(expression, image_size)
+    elif cache and (notebook is not None or session_id is not None):
+        image = await _cached_screenshot(
+            ("notebook", notebook or "focused", max_height, session_id),
+            lambda: screenshot_notebook(notebook, max_height, session_id),
+        )
+    else:
+        if cache:
             # "focused" target anchors on $MCPActiveNotebook, which reads
             # silently rewrite without bumping the epoch, so the cache key
             # cannot name a stable notebook. Capture fresh instead of risking
             # another notebook's pixels under the "focused" key.
             logger.info("screenshot cache skipped: no stable notebook identity (pass notebook= or session_id=)")
-            return await screenshot_notebook(notebook, max_height, session_id)
-        return await _cached_screenshot(
-            ("notebook", notebook or "focused", max_height, session_id),
-            lambda: screenshot_notebook(notebook, max_height, session_id),
-        )
-    return await screenshot_notebook(notebook, max_height, session_id)
+        image = await screenshot_notebook(notebook, max_height, session_id)
+
+    png = image.data
+    if png is None:
+        raise ToolError("No PNG data from Mathematica. Retry the screenshot.")
+    width, height = _png_dimensions(png)
+    metadata = {"mimeType": "image/png", "width": width, "height": height, "byteCount": len(png)}
+    content = [
+        image.to_image_content(),
+        TextContent(type="text", text=f"PNG screenshot: {width} x {height} pixels, {len(png)} bytes."),
+    ]
+    # The SDK 1 and 2 models accept wire aliases even though their Python
+    # field names differ. Pre-structured-output SDK 1 can still send both blocks.
+    if {"structuredContent", "structured_content"}.isdisjoint(CallToolResult.model_fields):
+        return content
+    return CallToolResult.model_validate({"content": content, "structuredContent": metadata})
 
 
 @_tool("lean")

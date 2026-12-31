@@ -83,7 +83,8 @@ async def test_live_notebook_fe_roundtrip():
         assert listed.get("error") is None
 
         shot = await srv.screenshot(scope="notebook", notebook=nb)
-        assert getattr(shot, "data", None)  # non-empty PNG bytes
+        blocks = getattr(shot, "content", shot)
+        assert blocks[0].type == "image" and blocks[0].data
     finally:
         closed = json.loads(await srv.notebooks(action="close", notebook=nb))
         assert closed.get("closed") is True

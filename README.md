@@ -134,6 +134,12 @@ Use `{"raw": "Cell[...]"}` or `{"type": "raw", "expr": "Cell[...]"}` for a trust
 }
 ```
 
+### Capture screenshots
+
+The lean `screenshot` tool returns a standard MCP `image/png` block first, followed by a short summary. SDK versions that support `structuredContent` also return the MIME type, width, height and PNG byte count there. A summary confirms capture, not that the client gave the image to its model.
+
+For `scope="cell"`, pass the full `id` returned by `cells(action="list", notebook=...)` as `cell_id`, and use the same notebook. Use `scope="expression"` with a small graphic to test image handling without capturing an open notebook. If a capture fails, check the returned tool error before retrying.
+
 ---
 
 ## Streamable HTTP (HTTP transport)

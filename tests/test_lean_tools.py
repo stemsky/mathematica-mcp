@@ -8,6 +8,7 @@ import json
 import pytest
 
 from mathematica_mcp import server as srv
+from mathematica_mcp.mcp_compat import ToolError
 
 
 def _record(monkeypatch, name: str, ret: str = "{}"):
@@ -143,12 +144,12 @@ async def test_vars_set_requires_name_and_value():
 
 
 async def test_screenshot_cell_requires_cell_id():
-    with pytest.raises(ValueError):
+    with pytest.raises(ToolError, match="scope=cell requires cell_id"):
         await srv.screenshot(scope="cell")
 
 
 async def test_screenshot_expression_requires_expression():
-    with pytest.raises(ValueError):
+    with pytest.raises(ToolError, match="scope=expression requires expression"):
         await srv.screenshot(scope="expression")
 
 

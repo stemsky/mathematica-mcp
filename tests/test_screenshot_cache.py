@@ -112,87 +112,92 @@ def test_failed_mutating_command_does_not_bump(reset_cache):
 # ---------------------------------------------------------------------------
 
 
-def _counter_fake(monkeypatch, name: str) -> dict:
+@pytest.fixture
+def counter_fake(monkeypatch, tiny_png):
     """Replace srv.<name> with an async producer that returns a distinct PNG
     each call (so a stale hit is detectable) and counts invocations."""
-    state = {"calls": 0}
 
-    async def fake(*_args, **_kwargs):
-        state["calls"] += 1
-        return Image(data=b"PNG" + bytes([state["calls"]]), format="png")
+    def install(name):
+        state = {"calls": 0}
 
-    monkeypatch.setattr(srv, name, fake)
-    return state
+        async def fake(*_args, **_kwargs):
+            state["calls"] += 1
+            return Image(data=tiny_png(state["calls"]), format="png")
+
+        monkeypatch.setattr(srv, name, fake)
+        return state
+
+    return install
 
 
-def test_cache_hit_returns_identical_bytes_without_calling_through(reset_cache, monkeypatch):
+def test_cache_hit_returns_identical_bytes_without_calling_through(reset_cache, counter_fake):
     # Explicit notebook id is a stable cache target (see the focused-bypass tests
     # below for why notebook=None is not).
-    state = _counter_fake(monkeypatch, "screenshot_notebook")
+    state = counter_fake("screenshot_notebook")
     img1 = asyncio.run(srv.screenshot(scope="notebook", notebook="nbA", cache=True))
     img2 = asyncio.run(srv.screenshot(scope="notebook", notebook="nbA", cache=True))
     assert state["calls"] == 1
-    assert img1.data == img2.data
+    assert img1 == img2
 
 
-def test_cell_scope_caches(reset_cache, monkeypatch):
-    state = _counter_fake(monkeypatch, "screenshot_cell")
+def test_cell_scope_caches(reset_cache, counter_fake):
+    state = counter_fake("screenshot_cell")
     img1 = asyncio.run(srv.screenshot(scope="cell", cell_id="c1", cache=True))
     img2 = asyncio.run(srv.screenshot(scope="cell", cell_id="c1", cache=True))
     assert state["calls"] == 1
-    assert img1.data == img2.data
+    assert img1 == img2
 
 
-def test_mutation_forces_fresh_capture(reset_cache, monkeypatch):
-    state = _counter_fake(monkeypatch, "screenshot_notebook")
+def test_mutation_forces_fresh_capture(reset_cache, counter_fake):
+    state = counter_fake("screenshot_notebook")
     img1 = asyncio.run(srv.screenshot(scope="notebook", notebook="nbA", cache=True))
     cache.bump_notebook_epoch()
     img2 = asyncio.run(srv.screenshot(scope="notebook", notebook="nbA", cache=True))
     assert state["calls"] == 2
-    assert img1.data != img2.data
+    assert img1 != img2
 
 
-def test_cache_false_never_touches_cache(reset_cache, monkeypatch):
-    state = _counter_fake(monkeypatch, "screenshot_notebook")
+def test_cache_false_never_touches_cache(reset_cache, counter_fake):
+    state = counter_fake("screenshot_notebook")
     asyncio.run(srv.screenshot(scope="notebook"))
     asyncio.run(srv.screenshot(scope="notebook"))
     assert state["calls"] == 2
     assert len(cache._screenshot_cache) == 0
 
 
-def test_focused_notebook_bypasses_cache(reset_cache, monkeypatch):
+def test_focused_notebook_bypasses_cache(reset_cache, counter_fake):
     # notebook=None + session_id=None resolves the "focused" notebook via
     # $MCPActiveNotebook, which reads silently repoint without bumping the epoch.
     # The unstable identity must never be cached: call through every time.
-    state = _counter_fake(monkeypatch, "screenshot_notebook")
+    state = counter_fake("screenshot_notebook")
     img1 = asyncio.run(srv.screenshot(scope="notebook", cache=True))
     img2 = asyncio.run(srv.screenshot(scope="notebook", cache=True))
     assert state["calls"] == 2
     assert len(cache._screenshot_cache) == 0
-    assert img1.data != img2.data
+    assert img1 != img2
 
 
-def test_session_pinned_notebook_caches(reset_cache, monkeypatch):
+def test_session_pinned_notebook_caches(reset_cache, counter_fake):
     # A session_id pins a stable notebook (resolveNotebook returns it directly),
     # so caching stays on even with notebook=None.
-    state = _counter_fake(monkeypatch, "screenshot_notebook")
+    state = counter_fake("screenshot_notebook")
     img1 = asyncio.run(srv.screenshot(scope="notebook", session_id="s1", cache=True))
     img2 = asyncio.run(srv.screenshot(scope="notebook", session_id="s1", cache=True))
     assert state["calls"] == 1
-    assert img1.data == img2.data
+    assert img1 == img2
 
 
-def test_distinct_notebooks_do_not_collide(reset_cache, monkeypatch):
+def test_distinct_notebooks_do_not_collide(reset_cache, counter_fake):
     # Two explicit notebook ids get distinct keys: one never serves the other's
     # PNG, and each caches independently.
-    state = _counter_fake(monkeypatch, "screenshot_notebook")
+    state = counter_fake("screenshot_notebook")
     a = asyncio.run(srv.screenshot(scope="notebook", notebook="nbA", cache=True))
     b = asyncio.run(srv.screenshot(scope="notebook", notebook="nbB", cache=True))
     assert state["calls"] == 2
-    assert a.data != b.data
+    assert a != b
     a_again = asyncio.run(srv.screenshot(scope="notebook", notebook="nbA", cache=True))
     assert state["calls"] == 2  # nbA hit, not a call-through
-    assert a_again.data == a.data
+    assert a_again == a
 
 
 # ---------------------------------------------------------------------------

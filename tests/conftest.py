@@ -3,7 +3,9 @@ from __future__ import annotations
 import functools
 import os
 import shutil
+import struct
 import sys
+import zlib
 from pathlib import Path
 
 import pytest
@@ -46,6 +48,21 @@ def wolfram_runtime_available() -> bool:
 def require_wolfram_runtime() -> None:
     if not wolfram_runtime_available():
         pytest.skip("wolframscript runtime is not available in this environment")
+
+
+@pytest.fixture
+def tiny_png():
+    """Make a valid 2 x 1 grayscale PNG, with pixel values selectable per test."""
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    def make(value: int = 0) -> bytes:
+        header = struct.pack(">IIBBBBB", 2, 1, 8, 0, 0, 0, 0)
+        pixels = zlib.compress(bytes([0, value, value]))
+        return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header) + chunk(b"IDAT", pixels) + chunk(b"IEND", b"")
+
+    return make
 
 
 def pytest_configure(config: pytest.Config) -> None:

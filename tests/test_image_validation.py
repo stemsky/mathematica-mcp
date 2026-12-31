@@ -7,6 +7,8 @@ import tempfile
 
 import pytest
 
+from mathematica_mcp.mcp_compat import ToolError
+
 
 class TestIsValidPng:
     def test_valid_png_file(self):
@@ -120,43 +122,48 @@ class TestAttachImageIfValid:
 class TestImageFromResult:
     """Verify _image_from_result validates PNG before returning bytes."""
 
-    def test_valid_png_returns_image(self):
-        import asyncio
-
+    async def test_valid_png_returns_image(self, tmp_path, tiny_png):
         from mathematica_mcp.server import _image_from_result
 
-        fd, path = tempfile.mkstemp(suffix=".png")
-        os.write(fd, b"\x89PNG\r\n\x1a\n" + b"\x00" * 100)
-        os.close(fd)
-
-        result = {"path": path}
-        img = asyncio.run(_image_from_result(result))
-        assert img.data.startswith(b"\x89PNG")
+        path = tmp_path / "valid.png"
+        png = tiny_png()
+        path.write_bytes(png)
+        img = await _image_from_result({"path": str(path)})
+        assert img.data == png
         # File should be cleaned up after read
-        assert not os.path.exists(path)
+        assert not path.exists()
 
-    def test_invalid_png_raises_and_cleans_up(self):
-        import asyncio
-
+    async def test_invalid_png_raises_and_cleans_up(self, tmp_path, tiny_png):
         from mathematica_mcp.server import _image_from_result
 
-        fd, path = tempfile.mkstemp(suffix=".png")
-        os.write(fd, b"NOT A PNG FILE")
-        os.close(fd)
-        assert os.path.exists(path)
-
-        result = {"path": path}
-        with pytest.raises(ValueError, match="Invalid or corrupt PNG"):
-            asyncio.run(_image_from_result(result))
+        path = tmp_path / "invalid.png"
+        path.write_bytes(tiny_png()[:12])  # PNG magic present, but IHDR is truncated
+        with pytest.raises(ToolError, match="Invalid or corrupt PNG") as error:
+            await _image_from_result({"path": str(path)})
 
         # Invalid file must be deleted
-        assert not os.path.exists(path)
+        assert not path.exists()
+        assert str(path) not in str(error.value)
 
-    def test_missing_file_raises(self):
-        import asyncio
-
+    async def test_missing_file_raises(self, tmp_path):
         from mathematica_mcp.server import _image_from_result
 
-        result = {"path": "/tmp/nonexistent_image_test_12345.png"}
-        with pytest.raises(ValueError, match="Invalid or corrupt PNG"):
-            asyncio.run(_image_from_result(result))
+        path = tmp_path / "missing.png"
+        with pytest.raises(ToolError, match="Could not read the PNG") as error:
+            await _image_from_result({"path": str(path)})
+        assert str(path) not in str(error.value)
+
+    async def test_read_failure_raises_and_cleans_up(self, monkeypatch, tmp_path, tiny_png):
+        from mathematica_mcp import server as srv
+
+        path = tmp_path / "unreadable.png"
+        path.write_bytes(tiny_png())
+
+        def refuse_read(*_args):
+            raise PermissionError(f"Cannot read {path}")
+
+        monkeypatch.setattr(srv, "open", refuse_read, raising=False)
+        with pytest.raises(ToolError, match="Could not read the PNG") as error:
+            await srv._image_from_result({"path": str(path)})
+        assert not path.exists()
+        assert str(path) not in str(error.value)
