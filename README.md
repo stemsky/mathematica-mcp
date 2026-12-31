@@ -140,6 +140,8 @@ The lean `screenshot` tool returns a standard MCP `image/png` block first, follo
 
 For `scope="cell"`, pass the full `id` returned by `cells(action="list", notebook=...)` as `cell_id`, and use the same notebook. Use `scope="expression"` with a small graphic to test image handling without capturing an open notebook. If a capture fails, check the returned tool error before retrying.
 
+If the model sees the summary but not the image, verify that an independent MCP client receives the PNG block. Then compare a small screenshot with a marker visible only in the pixels against a direct image attachment in the same model mode. If direct attachments work but tool images do not, use a client that hands MCP images to its model, or attach a locally saved PNG yourself if it is safe to share. There is no need to make a screenshot publicly accessible.
+
 ---
 
 ## Streamable HTTP (HTTP transport)
