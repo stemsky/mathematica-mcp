@@ -142,6 +142,8 @@ For `scope="cell"`, pass the full `id` returned by `cells(action="list", noteboo
 
 If the model sees the summary but not the image, verify that an independent MCP client receives the PNG block. Then compare a small screenshot with a marker visible only in the pixels against a direct image attachment in the same model mode. If direct attachments work but tool images do not, use a client that hands MCP images to its model, or attach a locally saved PNG yourself if it is safe to share. There is no need to make a screenshot publicly accessible.
 
+If your client offers a tool-response inspector, check for a `type: "image"` entry in `result.content`. Treat that as evidence about the response shown by the inspector, not proof that the model received the pixels.
+
 ---
 
 ## Streamable HTTP (HTTP transport)
