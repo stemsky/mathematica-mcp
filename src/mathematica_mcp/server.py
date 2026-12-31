@@ -28,7 +28,7 @@ from .cache import (
 from .cache import (
     get_cached_expression as _get_cached,
 )
-from .config import FEATURES
+from .config import FEATURES, PROFILE_TOOL_GROUPS
 from .connection import close_connection, get_mathematica_connection
 from .constants import ExecutionPath as _EP
 from .error_analyzer import analyze_messages, format_error_for_llm
@@ -48,7 +48,7 @@ from .guidance import (
     read_notebook_doc,
     write_cell_doc,
 )
-from .mcp_compat import Image, MCPServer, ToolError
+from .mcp_compat import Context, Image, MCPServer, ToolError
 from .session import (
     clear_raster_cache,
     close_kernel_session,
@@ -94,6 +94,7 @@ mcp = MCPServer(
     lifespan=_server_lifespan,
 )
 _CORE_TOOL_REGISTRY: list[tuple[str, Callable[..., Any]]] = []
+_RESULT_FORMAT_HEADER = "x-mathematica-mcp-result-format"
 
 # --- Execution style presets ---
 # style bundles only output_target + mode. sync/max_wait/timeout are orthogonal.
@@ -222,8 +223,58 @@ def _preserve_literal_cell_content(tool: Callable[..., Any]) -> None:
     )
 
 
+def _wants_text_content(request: Any) -> bool:
+    # Formatting only, not an authentication or client identity signal.
+    headers = getattr(request, "headers", None)
+    return headers is not None and headers.get(_RESULT_FORMAT_HEADER) == "text-content"
+
+
+async def _lean_text_content_middleware(ctx, call_next):
+    # SDK 2.4 supplies the validated result dictionary before HTTP framing.
+    result = await call_next(ctx)
+    if (
+        not isinstance(result, dict)
+        or ctx.method not in ("tools/list", "tools/call")
+        or not _wants_text_content(ctx.request)
+    ):
+        return result
+
+    # SDK 2 advertises schemas for the core lean tools annotated -> str, and
+    # sends the same JSON string in both TextContent and structuredContent.
+    text_tools = {
+        fn.__name__
+        for group, fn in _CORE_TOOL_REGISTRY
+        if group in PROFILE_TOOL_GROUPS["lean"] and fn.__annotations__.get("return") is str
+    }
+    if ctx.method == "tools/list":
+        return {
+            **result,
+            "tools": [
+                {k: v for k, v in tool.items() if k != "outputSchema"} if tool["name"] in text_tools else tool
+                for tool in result["tools"]
+            ],
+        }
+
+    if result.get("isError") or (ctx.params or {}).get("name") not in text_tools:
+        return result
+    structured = result.get("structuredContent")
+    if isinstance(structured, dict) and structured.keys() == {"result"}:
+        structured = structured["result"]  # SDK object wrapper around the string.
+    if isinstance(structured, str) and any(
+        block.get("type") == "text" and block.get("text") == structured for block in result.get("content", [])
+    ):
+        return {k: v for k, v in result.items() if k != "structuredContent"}
+    return result
+
+
 def _register_core_tools() -> None:
     from .telemetry import telemetry_tool
+
+    # SDK 1 has no public result middleware; its JSON text remains available
+    # and screenshot uses the per-tool Context instead (on both SDK versions).
+    middleware = getattr(mcp, "middleware", None)
+    if FEATURES.profile == "lean" and isinstance(middleware, list) and _lean_text_content_middleware not in middleware:
+        middleware.append(_lean_text_content_middleware)
 
     for group, func in _CORE_TOOL_REGISTRY:
         if FEATURES.tool_group_enabled(group):
@@ -2233,6 +2284,8 @@ async def screenshot(
     image_size: int = 400,
     session_id: str | None = None,
     cache: bool = False,
+    *,
+    ctx: Context = None,  # type: ignore[assignment]  # SDK 1 requires the concrete annotation.
 ):
     """Return a PNG with size text and metadata. scope: notebook | cell(cell_id) | expression(expression).
     For cell_id, pass the exact id from cells(action="list").
@@ -2279,6 +2332,13 @@ async def screenshot(
         image.to_image_content(),
         TextContent(type="text", text=f"PNG screenshot: {width} x {height} pixels, {len(png)} bytes."),
     ]
+    if ctx is not None:
+        # A Python-level call may have a Context but no active request. HTTP
+        # supplies the current message's request, not the session's first POST.
+        with contextlib.suppress(ValueError):
+            if _wants_text_content(getattr(ctx.request_context, "request", None)):
+                content.append(TextContent(type="text", text=json.dumps(metadata, separators=(",", ":"))))
+                return content
     # The SDK 1 and 2 models accept wire aliases even though their Python
     # field names differ. Pre-structured-output SDK 1 can still send both blocks.
     if {"structuredContent", "structured_content"}.isdisjoint(CallToolResult.model_fields):

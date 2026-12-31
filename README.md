@@ -144,6 +144,14 @@ If the model sees the summary but not the image, verify that an independent MCP 
 
 If your client offers a tool-response inspector, check for a `type: "image"` entry in `result.content`. Treat that as evidence about the response shown by the inspector, not proof that the model received the pixels.
 
+### Google Connected Apps text-content compatibility
+
+Google Connected Apps currently expects structured data to be serialized into `TextContent`. For a Streamable HTTP client that needs this format, send `X-Mathematica-MCP-Result-Format: text-content` on tool discovery and tool calls. A dedicated authenticated reverse proxy can set this header on upstream requests. The header selects a response format, not an authorization policy.
+
+With SDK 2.4.1, core lean tools that already return the same value in `TextContent` omit the redundant `structuredContent` and matching `outputSchema` for opted-in requests. The lean screenshot keeps the original PNG and summary, then appends one JSON text block with `mimeType`, `width`, `height`, and `byteCount` instead of `structuredContent`. SDK 1 also supports the screenshot format, but its existing result and schema behavior for other tools is unchanged.
+
+Without the header, HTTP keeps the standard output; stdio is unaffected. This format does not convert the PNG into text, publish it, or guarantee that Gemini sends it to its model.
+
 ---
 
 ## Streamable HTTP (HTTP transport)

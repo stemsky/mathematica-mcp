@@ -4,25 +4,33 @@ import base64
 import json
 from collections import OrderedDict
 from contextlib import asynccontextmanager
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import anyio
 import pytest
 from mcp.client.session import ClientSession
 from mcp.shared.memory import create_client_server_memory_streams
+from starlette.testclient import TestClient
 
 from mathematica_mcp import cache
 from mathematica_mcp import server as srv
 from mathematica_mcp.config import FeatureFlags
-from mathematica_mcp.mcp_compat import MCPServer
+from mathematica_mcp.http_transport import HttpServerConfig, build_http_app
+from mathematica_mcp.mcp_compat import Image, MCPServer
 
 
-@asynccontextmanager
-async def _client(monkeypatch, profile="lean"):
+def _registered_server(monkeypatch, profile="lean"):
     mcp = MCPServer("screenshot-regression")
     monkeypatch.setattr(srv, "mcp", mcp)
     monkeypatch.setattr(srv, "FEATURES", FeatureFlags.from_env(profile))
     srv._register_core_tools()
+    return mcp
+
+
+@asynccontextmanager
+async def _client(monkeypatch, profile="lean"):
+    mcp = _registered_server(monkeypatch, profile)
 
     # Use the registered SDK tools and protocol handler without listeners or
     # the application lifespan. SDK 1 and 2 name the low-level server differently.
@@ -146,3 +154,151 @@ async def test_classic_screenshot_still_only_sends_the_original_image(monkeypatc
     assert not result["isError"]
     assert "structuredContent" not in result
     assert result["content"] == [{"type": "image", "mimeType": "image/png", "data": base64.b64encode(png).decode()}]
+
+
+def _http_result(response, request_id):
+    assert response.status_code == 200, response.text
+    if response.headers["content-type"].startswith("text/event-stream"):
+        messages = (
+            json.loads(line[5:]) for line in response.text.splitlines() if line.startswith("data:") and line[5:].strip()
+        )
+        message = next(msg for msg in messages if msg.get("id") == request_id)
+    else:
+        message = response.json()
+    assert message["id"] == request_id and "result" in message, message
+    return message["result"]
+
+
+@pytest.mark.parametrize(
+    ("json_response", "with_middleware"),
+    [(False, True), (True, True), (True, False)],
+    ids=["sse", "json", "no-sdk2-middleware"],
+)
+def test_google_format_is_request_local_in_stateful_http(monkeypatch, tiny_png, json_response, with_middleware):
+    mcp = _registered_server(monkeypatch)
+    if not hasattr(mcp, "middleware"):
+        pytest.skip("The app configuration here uses the SDK 2 Streamable HTTP API.")
+    if not with_middleware:
+        mcp.middleware.remove(srv._lean_text_content_middleware)
+    png = tiny_png()
+    monkeypatch.setattr(srv, "screenshot_notebook", AsyncMock(return_value=Image(data=png, format="png")))
+    app = build_http_app(HttpServerConfig(json_response=json_response), server=mcp)
+    headers = {"Accept": "application/json, text/event-stream"}
+    google = {"X-Mathematica-MCP-Result-Format": "text-content"}
+    wrong_format = {"X-Mathematica-MCP-Result-Format": "structured"}
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+
+        def request(request_id, method, params=None, extra_headers=None):
+            body = {"jsonrpc": "2.0", "method": method, "params": params or {}}
+            if request_id is not None:
+                body["id"] = request_id
+            return client.post("/mcp", headers={**headers, **(extra_headers or {})}, json=body)
+
+        initialized = request(
+            1,
+            "initialize",
+            {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "offline-test", "version": "1"},
+            },
+            google,
+        )
+        headers["MCP-Protocol-Version"] = _http_result(initialized, 1)["protocolVersion"]
+        assert headers["MCP-Protocol-Version"] == "2025-11-25"
+        headers["Mcp-Session-Id"] = initialized.headers["Mcp-Session-Id"]
+        assert request(None, "notifications/initialized").status_code == 202
+
+        def call(request_id, name, args=None, extra_headers=None):
+            response = request(request_id, "tools/call", {"name": name, "arguments": args or {}}, extra_headers)
+            expected_type = "application/json" if json_response else "text/event-stream"
+            assert response.headers["content-type"].startswith(expected_type)
+            return _http_result(response, request_id)
+
+        tools = _http_result(request(2, "tools/list"), 2)["tools"]
+        google_tools = _http_result(request(3, "tools/list", extra_headers=google), 3)["tools"]
+        assert len(tools) == 12
+        assert [tool["name"] for tool in tools if "outputSchema" not in tool] == ["screenshot"]
+        screenshot_tool = next(tool for tool in tools if tool["name"] == "screenshot")
+        assert "ctx" not in screenshot_tool["inputSchema"]["properties"]
+        expected_tools = [{k: v for k, v in tool.items() if k != "outputSchema"} for tool in tools]
+        assert google_tools == (expected_tools if with_middleware else tools)
+        assert _http_result(request(4, "tools/list"), 4)["tools"] == tools
+
+        default = call(5, "screenshot")
+        opted_in = call(6, "screenshot", extra_headers=google)
+        assert call(7, "screenshot", extra_headers=wrong_format) == call(8, "screenshot") == default
+        assert default["isError"] is opted_in["isError"] is False
+        image, summary = default["content"]
+        assert image == {"type": "image", "mimeType": "image/png", "data": base64.b64encode(png).decode()}
+        assert summary == {"type": "text", "text": f"PNG screenshot: 2 x 1 pixels, {len(png)} bytes."}
+        assert default["structuredContent"] == {"mimeType": "image/png", "width": 2, "height": 1, "byteCount": len(png)}
+        google_image, google_summary, metadata = opted_in["content"]
+        assert (google_image, google_summary) == (image, summary)
+        assert metadata["type"] == "text" and json.loads(metadata["text"]) == default["structuredContent"]
+        assert "structuredContent" not in opted_in
+
+        guide = call(9, "guide")
+        google_guide = call(10, "guide", extra_headers=google)
+        (text,) = guide["content"]
+        assert text["type"] == "text" and json.loads(text["text"])["topic"] == "workflow"
+        assert guide["structuredContent"] == {"result": text["text"]}
+        if with_middleware:
+            guide = {k: v for k, v in guide.items() if k != "structuredContent"}
+        assert google_guide == guide
+
+        error = call(11, "screenshot", {"scope": "cell"})
+        assert call(12, "screenshot", {"scope": "cell"}, google) == error
+        assert error["isError"] is True and "structuredContent" not in error
+        (error_text,) = error["content"]
+        assert "scope=cell requires cell_id" in error_text["text"]
+        typed_error = call(13, "guide", {"topic": "invalid"})
+        assert typed_error["isError"] is True and call(14, "guide", {"topic": "invalid"}, google) == typed_error
+
+
+def test_google_format_preserves_modern_protocol_envelope(monkeypatch):
+    mcp = _registered_server(monkeypatch)
+    if not hasattr(mcp, "middleware"):
+        pytest.skip("The modern MCP protocol is handled by SDK 2.")
+    app = build_http_app(HttpServerConfig(json_response=True), server=mcp)
+    version = "2026-07-28"
+    headers = {
+        "Accept": "application/json",
+        "MCP-Protocol-Version": version,
+        "Mcp-Method": "tools/call",
+        "Mcp-Name": "guide",
+    }
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "guide",
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": version,
+                "io.modelcontextprotocol/clientCapabilities": {},
+            },
+        },
+    }
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        result = _http_result(client.post("/mcp", headers=headers, json=body), 1)
+        headers["X-Mathematica-MCP-Result-Format"] = "text-content"
+        google = _http_result(client.post("/mcp", headers=headers, json=body), 1)
+    text = result["content"][0]["text"]
+    assert result["structuredContent"] in (text, {"result": text})
+    assert result["resultType"] == "complete" and "_meta" in result
+    assert google == {k: v for k, v in result.items() if k != "structuredContent"}
+
+
+@pytest.mark.parametrize(("structured", "redundant"), [("{}", True), ({"result": '{"more":true}'}, False)])
+async def test_middleware_only_strips_equivalent_text(structured, redundant):
+    original = {"content": [{"type": "text", "text": "{}"}], "structuredContent": structured}
+    context = SimpleNamespace(
+        method="tools/call",
+        params={"name": "guide"},
+        request=SimpleNamespace(headers={"x-mathematica-mcp-result-format": "text-content"}),
+    )
+    result = await srv._lean_text_content_middleware(context, AsyncMock(return_value=original))
+    assert result["content"] == original["content"]
+    assert ("structuredContent" not in result) is redundant
+    assert original["structuredContent"] == structured
