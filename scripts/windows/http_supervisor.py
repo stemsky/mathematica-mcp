@@ -51,6 +51,9 @@ def build_child_env(token: str | None) -> dict[str, str]:
     env.setdefault("MATHEMATICA_PROFILE", "lean")
     # Default to lazy kernel boot so an idle auto-started service holds no kernel license.
     env["MATHEMATICA_PREWARM"] = env.get("MATHEMATICA_PREWARM", "0")
+    # Keep stateful HTTP sessions alive across long pauses (24h default instead of SDK 30m)
+    # so remote clients like Gemini do not hit 404 after brief idle gaps.
+    env.setdefault("MATHEMATICA_HTTP_SESSION_IDLE_TIMEOUT", "86400")
 
     existing_np = env.get("NO_PROXY") or env.get("no_proxy") or ""
     parts = [p.strip() for p in existing_np.split(",") if p.strip()]
@@ -97,9 +100,26 @@ def rotate_logs(logs_dir: Path) -> None:
             os.replace(current, p1)
 
 
+def _kill_process_tree(pid: int, logger: logging.Logger) -> None:
+    if os.name == "nt":
+        try:
+            cp = subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                capture_output=True,
+                timeout=10,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            if cp.returncode == 0:
+                return
+            logger.warning("taskkill /T /F for pid=%s exited rc=%s", pid, cp.returncode)
+        except (OSError, subprocess.SubprocessError) as exc:
+            logger.warning("taskkill failed for pid=%s: %s", pid, exc)
+
+
 def stop_child(proc: subprocess.Popen, logger: logging.Logger) -> int | None:
     if proc.poll() is not None:
         return proc.returncode
+    signaled = False
     try:
         if os.name == "nt":
             # Child was created with CREATE_NEW_PROCESS_GROUP so Ctrl+Break targets
@@ -107,13 +127,21 @@ def stop_child(proc: subprocess.Popen, logger: logging.Logger) -> int | None:
             proc.send_signal(signal.CTRL_BREAK_EVENT)
         else:
             proc.send_signal(signal.SIGTERM)
+        signaled = True
     except (OSError, ValueError, subprocess.SubprocessError) as exc:
         logger.warning("Failed to signal child %s gracefully: %s", proc.pid, exc)
+    wait_timeout = 10 if signaled else 1
     try:
-        return proc.wait(timeout=25)
+        return proc.wait(timeout=wait_timeout)
     except subprocess.TimeoutExpired:
-        logger.warning("Child %s did not exit in 25s; force killing", proc.pid)
-        proc.kill()
+        if signaled:
+            logger.warning("Child %s did not exit in %ss; force killing tree", proc.pid, wait_timeout)
+        else:
+            logger.info("Falling back to process-tree kill for child %s", proc.pid)
+        _kill_process_tree(proc.pid, logger)
+        if proc.poll() is None:
+            with __import__("contextlib").suppress(OSError):
+                proc.kill()
         return proc.wait(timeout=10)
 
 

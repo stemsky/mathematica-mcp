@@ -177,7 +177,7 @@ Stop with `Ctrl+C` (or a normal SIGINT/SIGTERM/console Ctrl+Break from a process
 | Token | `MATHEMATICA_HTTP_TOKEN` (`--token`) | unset | Static Bearer token; empty/unset = no auth on loopback |
 | Stateless | `MATHEMATICA_HTTP_STATELESS` (`--stateless` / `--no-stateless`) | `false` | Disable `Mcp-Session-Id` session tracking |
 | JSON responses | `MATHEMATICA_HTTP_JSON_RESPONSE` (`--json-response`) | `false` | Return JSON responses instead of SSE streams |
-| Session idle timeout | `MATHEMATICA_HTTP_SESSION_IDLE_TIMEOUT` (`--session-idle-timeout`) | `1800` s | Stateful session idle timeout; `0`/`none` disables |
+| Session idle timeout | `MATHEMATICA_HTTP_SESSION_IDLE_TIMEOUT` (`--session-idle-timeout`) | `1800` s | Stateful session idle timeout; `0`/`none` disables (`http_supervisor.py` defaults to `86400` s unless overridden) |
 | Tool profile | `MATHEMATICA_PROFILE` (`--profile`) | `lean` | `lean`, `classic`, `math`, `notebook`, or `full` |
 | Kernel prewarm | `MATHEMATICA_PREWARM` (`--no-prewarm`) | on | Boot persistent kernel in background at startup |
 | Transport selector | `MATHEMATICA_TRANSPORT` | `stdio` | Set to `http` or `streamable-http` to serve HTTP with plain `python -m mathematica_mcp` |
@@ -247,7 +247,7 @@ tool_timeout_sec = 360.0
 Helper scripts under `scripts/windows/` register a per-user **logon** Scheduled Task named `MathematicaMCP-HTTP` (non-elevated `Interactive` principal, so it runs in your desktop session and can reach a live Mathematica front end). If Scheduled Task registration is not permitted, it falls back to a shortcut in your Startup folder.
 
 - **Windowless launch**: Task Scheduler starts `.venv` `pythonw.exe` (a GUI-subsystem launcher) running `http_supervisor.py`, which starts the HTTP child with `CREATE_NO_WINDOW`. No console windows appear.
-- **Supervision and logs**: `http_supervisor.py` restarts a crashed HTTP child with bounded backoff (`3s` up to `60s`), rotates `logs/server.*.log` (keeps current + `.1` + `.2`), and writes state to `service-state.json`. It defaults `MATHEMATICA_PREWARM=0` so an idle auto-started service holds no Wolfram kernel license until the first kernel call.
+- **Supervision and logs**: `http_supervisor.py` restarts a crashed HTTP child with bounded backoff (`3s` up to `60s`), rotates `logs/server.*.log` (keeps current + `.1` + `.2`), and writes state to `service-state.json`. It defaults `MATHEMATICA_PREWARM=0` (so an idle auto-started service holds no Wolfram kernel license until the first kernel call) and `MATHEMATICA_HTTP_SESSION_IDLE_TIMEOUT=86400` (overridable via environment, while `serve-http` itself still defaults to `1800` s). On Windows, if graceful `CTRL_BREAK_EVENT` fails or times out, `stop_child` (waiting `1s` on signal failure or `10s` otherwise) and `http_service_ctl.py stop` fall back to `taskkill /PID <pid> /T /F` before terminating the process.
 - **Runtime directory**: defaults to a `http-service` folder beside the checkout (`<checkout-parent>/http-service`) so logs and state never dirty the repo. To enable Bearer auth for the auto-started service, write the token into `<runtime-dir>/http-token.txt` and restart the service (token is passed via environment, not command-line args).
 
 ```powershell

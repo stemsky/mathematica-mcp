@@ -45,8 +45,12 @@ def test_read_token_and_child_env(tmp_path, monkeypatch):
     assert env["MATHEMATICA_HTTP_TOKEN"] == "file-secret"
     assert env["SYSTEMDRIVE"]
     assert env["PYTHONUTF8"] == "1"
+    assert env["MATHEMATICA_HTTP_SESSION_IDLE_TIMEOUT"] == "86400"
     assert "internal.example.com" in env["NO_PROXY"]
     assert "127.0.0.1" in env["NO_PROXY"] and "localhost" in env["NO_PROXY"]
+
+    monkeypatch.setenv("MATHEMATICA_HTTP_SESSION_IDLE_TIMEOUT", "3600")
+    assert sup.build_child_env(None)["MATHEMATICA_HTTP_SESSION_IDLE_TIMEOUT"] == "3600"
 
     no_tok_env = sup.build_child_env(None)
     assert "MATHEMATICA_HTTP_TOKEN" not in no_tok_env
@@ -60,3 +64,44 @@ def test_status_report_fields(tmp_path):
     assert status["http_healthy"] is False
     assert status["child_pid"] is None
     assert status["supervisor_pid"] is None
+
+
+def test_stop_child_falls_back_to_tree_kill_when_signal_fails(monkeypatch):
+    import logging
+    import subprocess
+
+    events = []
+
+    class FakeProc:
+        pid = 424242
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+        def send_signal(self, sig):
+            events.append(("signal", sig))
+            raise OSError(6, "invalid handle")
+
+        def wait(self, timeout=None):
+            events.append(("wait", timeout))
+            if self.returncode is None:
+                raise subprocess.TimeoutExpired(cmd="fake", timeout=timeout)
+            return self.returncode
+
+        def kill(self):
+            events.append(("kill", self.pid))
+            self.returncode = -9
+
+    monkeypatch.setattr(sup.os, "name", "nt")
+    monkeypatch.setattr(sup.signal, "CTRL_BREAK_EVENT", 1, raising=False)
+
+    def fake_tree_kill(pid, logger):
+        events.append(("tree_kill", pid))
+        proc.returncode = 1
+
+    monkeypatch.setattr(sup, "_kill_process_tree", fake_tree_kill)
+    proc = FakeProc()
+    rc = sup.stop_child(proc, logging.getLogger("test"))
+    assert rc == 1
+    assert events == [("signal", 1), ("wait", 1), ("tree_kill", 424242), ("wait", 10)]

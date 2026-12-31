@@ -173,8 +173,17 @@ def cmd_stop(args) -> int:
         if task_state(args.task_name) is not None:
             subprocess.run(["schtasks", "/End", "/TN", args.task_name], capture_output=True, timeout=20)
         if pid_alive(sup_pid):
-            with contextlib.suppress(OSError):
-                os.kill(sup_pid, signal.SIGTERM)
+            if os.name == "nt":
+                with contextlib.suppress(OSError, subprocess.SubprocessError):
+                    subprocess.run(
+                        ["taskkill", "/PID", str(sup_pid), "/T", "/F"],
+                        capture_output=True,
+                        timeout=10,
+                        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    )
+            if pid_alive(sup_pid):
+                with contextlib.suppress(OSError):
+                    os.kill(sup_pid, signal.SIGTERM)
         time.sleep(3)
         out = collect_status(args)
         print(json.dumps(out, ensure_ascii=False, indent=2))
