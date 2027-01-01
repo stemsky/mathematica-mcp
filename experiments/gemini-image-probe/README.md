@@ -72,7 +72,7 @@
 - 2027-01-01：账号持有人创建的 `gemini-image-probe` 命名隧道已上线；两个官方边缘直连使用该版本内置 CA 通过 TLS 1.3 验证，新连接器 `/ready` 回报 4 条连接。用户新增唯一的测试路由；外网 HTTPS 匿名 `/mcp` 返回 `401`，OAuth issuer/resource 正确，`/healthz` 返回 `200`，`/receipts` 返回 `404`。原 Mathematica 隧道仍为 4 条连接，原 OAuth 未改。
 - 原生 Gemini 已独立关联 **Gemini Image Probe**，同一列表中保留原 **Mathematica MCP**。离线集成测试验证新网关正常 PKCE 授权、原生图片与 Base64 文本可解出相同 PNG；模型能否实际读到像素仍须用下节的挑战编号判分。
 - 独立本机 MCP 工具发现与合成图片回包已通过。通过 `7897` 注册 Quick Tunnel 成功，但代理上的 CONNECT 返回 `200` 后，Cloudflare 两个边缘区域都在 TLS 握手完成前断开；改用官方解析出的边缘 IP 对照后仍断开。没有降低 TLS 校验、绕行代理或使用原 OAuth 配置。
-- 临时地址未进入 Gemini，原应用未被替换或断开。本次的远端结果是**未测**，不是 Gemini 不支持这些载体的证据。若条件允许，换独立可达的 HTTPS 入口后，再按下节验收。
+- 此前 Quick Tunnel 的临时地址未进入 Gemini；它只说明当时的代理链路未建立边缘 TLS。以下客户端结果来自直连成功的独立命名隧道，不来自 Quick Tunnel。
 
 ## 在 Gemini 中测试
 
@@ -81,3 +81,23 @@
 > 请只调用 Gemini Image Probe 的 `image_format_probe` 一次，`format` 为 `image_png`。回复挑战编号和图中七位数字。如果只看到文字、Base64 或链接、没能读出图片像素，请回答“未读到”，并说明收到的是哪种载体；不要猜，不要输出 Base64，也不要调用其他工具。
 
 分别记录：MCP 是否调用成功、Gemini 回答是否含匹配的挑战编号、七位数字是否与本机回执完全一致。能复述摘要、看到编码、渲染了占位符或收到 HTTP 200，均不能代替第三项。若 Base64 试验命中，只能确认通过这条路径从编码还原了答案，不单凭模型自述判断是连接器渲染还是模型侧解码。
+
+### 原生 Windows Gemini 实测（1.29.3，2027-01-01）
+
+同一测试应用、同一对话分轮调用，每轮恰好一个本机回执，九轮使用互不相同的随机七位码。只用合成 `408 × 88` PNG，未读取或上传真实笔记本截图。
+
+| `format` | 数字匹配 | 挑战编号 |
+| --- | --- | --- |
+| `text_control` | 1/1（文字对照） | 正确 |
+| `image_png` | 0/1，`UNREADABLE` | 正确 |
+| `base64_text` | 0/1，`UNREADABLE` | 正确 |
+| `json_base64_text` | **2/2** | 两次均报 `UNKNOWN` |
+| `data_uri_text` | 0/1，`UNREADABLE` | 正确 |
+| `markdown_data_uri` | 0/1，`UNREADABLE` | 正确 |
+| `embedded_png` | **2/2** | 两次均正确 |
+
+JSON 模式为单条 `TextContent`，其中 `mimeType` 为 `image/png`、`data` 为 PNG Base64；指导 Gemini 只读这次返回、不重试。两次均根据独立的本机调用回执对中数字；客户端没有报出返回附带的挑战编号。不能仅据此确定解码发生在 Gemini 的哪一层。裸 Base64 文本、Data URI 和 Markdown 不等价于这种 JSON 封装。
+
+如果后续为 Mathematica 增加兼容模式，可以先比较 `EmbeddedResource`（本次对照证据最完整）与 JSON 文本（必须只发 `TextContent` 时可选），再用接近真实截图大小的无敏合成图复测。不要根据本实验改动现有 Mathematica、DSH 或其他客户端的默认格式。
+
+测试后原/新两条隧道均为 4 条连接，外部匿名 MCP 仍返回 `401`。新应用保留关联；测试连接器是独立的限时运行进程，不是系统服务或开机自启。服务停掉后，账号中的测试隧道和域名条目不会自动消失。
