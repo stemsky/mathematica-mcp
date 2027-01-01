@@ -114,11 +114,13 @@ Response:
 - `get_cell_content` - Get cell content
 - `write_cell` - Insert new cell
 - `delete_cell` - Remove cell
+- `set_cell_open` - Set only the `CellOpen` option on a resolved `Input` cell; used by lean `edit_cells` fold/unfold
 - `evaluate_cell` - Evaluate specific cell
 
 ### Execution
 - `execute_code` - Run code, return result
 - `execute_code_notebook` - Run code via notebook evaluation
+- `execute_code_notebook_fold_input` - Opt-in notebook evaluation with folding after synchronous output; a separate command lets older addons reject the request before running any input
 - `execute_selection` - Evaluate current selection
 - `batch_commands` - Execute multiple commands in one request
 

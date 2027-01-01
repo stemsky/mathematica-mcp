@@ -9,6 +9,7 @@ import os
 import re
 import struct
 from collections.abc import Callable
+from dataclasses import dataclass
 from inspect import getdoc, signature
 from typing import Annotated, Any, Literal
 from uuid import uuid4
@@ -197,6 +198,20 @@ _LEAN_RESPONSE_DETAIL = _resolve_lean_response_detail()
 # routed through _lean_paginate (cursor pagination), so compact filtering must
 # NOT pre-summarise the large output and drop what the paginator would serve.
 _lean_paginated = contextvars.ContextVar("lean_paginated", default=False)
+
+
+@dataclass(frozen=True)
+class _NotebookFoldRequest:
+    notebook: str | None
+
+
+# Request-scoped lean option for the shared execute_code path. Do not widen the
+# classic MCP schema or set a new parameter on its legacy addon command.
+_notebook_fold_request: contextvars.ContextVar[_NotebookFoldRequest | None] = contextvars.ContextVar(
+    "notebook_fold_request", default=None
+)
+_SET_CELL_OPEN = "set_cell_open"
+_EXECUTE_NOTEBOOK_FOLD_INPUT = "execute_code_notebook_fold_input"
 
 
 def _tool(group: str):
@@ -1053,6 +1068,46 @@ async def delete_cell(
     return _json_response(result)
 
 
+def _cell_fold_addon_hint(command: str, result: dict) -> dict[str, Any]:
+    if f"Unknown command: {command}" in str(result.get("error", "")):
+        return {
+            "addon_outdated": True,
+            "addon_hint": "Load the matching updated Wolfram addon (see the addon README), then reconnect the MCP client.",
+        }
+    return {}
+
+
+async def _set_cell_open(cell_id: str, notebook: str | None, session_id: str | None, *, cell_open: bool) -> str:
+    result = await _addon_result(
+        _SET_CELL_OPEN, {"cell_id": cell_id, "notebook": notebook, "session_id": session_id, "cell_open": cell_open}
+    )
+    if not result.get("error") and (result.get("success") is not True or result.get("cell_open") is not cell_open):
+        result = {**result, "success": False, "error": "The addon did not confirm the requested CellOpen state."}
+    return _json_response({**result, **_cell_fold_addon_hint(_SET_CELL_OPEN, result)})
+
+
+def _notebook_fold_receipt(result: dict) -> dict[str, Any]:
+    state = {"state_delta": result["state_delta"]} if "state_delta" in result else {}
+    if (
+        result.get("input_folded") is True
+        and result.get("success") is True
+        and not result.get("timed_out")
+        and result.get("status") != "evaluation_pending"
+        and result.get("evaluation_complete") is not False
+        and not result.get("error")
+    ):
+        return {"input_folded": True, **state}
+    addon_hint = _cell_fold_addon_hint(_EXECUTE_NOTEBOOK_FOLD_INPUT, result)
+    note = result.get("fold_note")
+    if not isinstance(note, str) or not note:
+        note = (
+            "The installed addon does not support automatic input folding; evaluation was not dispatched."
+            if addon_hint
+            else "Automatic input folding was not confirmed."
+        )
+    return {"input_folded": False, "fold_note": note, **state, **addon_hint}
+
+
 @_tool("notebook_advanced")
 async def evaluate_cell(
     cell_id: str,
@@ -1130,6 +1185,8 @@ async def execute_code(
         _expr_type = _classify_expression(code)
 
     if output_target == "notebook":
+        fold_request = _notebook_fold_request.get()
+        fold_receipt = _notebook_fold_receipt({}) if fold_request is not None else {}
         try:
             # Use atomic command that combines find/create notebook + write + evaluate
             # in a single round-trip for better performance
@@ -1146,9 +1203,19 @@ async def execute_code(
             }
             if deterministic_seed is not None:
                 params["deterministic_seed"] = deterministic_seed
+            command = "execute_code_notebook"
+            if fold_request is not None:
+                # An old addon must reject before evaluating, not silently ignore
+                # folding and potentially write into the wrong fallback notebook.
+                command = _EXECUTE_NOTEBOOK_FOLD_INPUT
+                params["fold_input"] = True
+                if fold_request.notebook is not None:
+                    params["notebook"] = fold_request.notebook
             # Use timeout + 10s margin for socket so the addon can enforce its own timeout
             socket_timeout = float(timeout) + 10.0
-            result = await _addon_result("execute_code_notebook", params, timeout=socket_timeout)
+            result = await _addon_result(command, params, timeout=socket_timeout)
+            if fold_request is not None:
+                fold_receipt = _notebook_fold_receipt(result)
 
             # Handle timeout: return immediately, do NOT fall through to CLI
             if result.get("timed_out"):
@@ -1168,6 +1235,7 @@ async def execute_code(
                         f"Computation exceeded {timeout}s timeout. "
                         "Increase timeout or use submit_computation() for long tasks."
                     ),
+                    **fold_receipt,
                 }
                 if result.get("output_preview"):
                     response["output_preview"] = result.get("output_preview")
@@ -1209,6 +1277,7 @@ async def execute_code(
                         ),
                         "executed_output_target": "notebook",
                         "executed_mode": mode,
+                        **fold_receipt,
                     }
                     if style is not None:
                         response["requested_style"] = style
@@ -1233,6 +1302,7 @@ async def execute_code(
                     "evaluated": True,
                     "evaluation_complete": result.get("evaluation_complete", True),
                     "message": "Executed in notebook.",
+                    **fold_receipt,
                 }
                 if result.get("created_notebook"):
                     response["note"] = "Created new notebook 'Analysis'."
@@ -1339,6 +1409,7 @@ async def execute_code(
                 "error": str(e),
                 "executed_output_target": "notebook",
                 "executed_mode": mode,
+                **fold_receipt,
             }
             if style is not None:
                 response["requested_style"] = style
@@ -1985,8 +2056,8 @@ _GUIDE_CONTENT: dict[str, str] = {
     "batch": (
         "batch(ops=[{'command': ..., 'params': {...}}, ...]) runs ADDON commands (not MCP tool names). "
         "Commands: ping, get_status, get_notebooks, get_notebook_info, create_notebook, save_notebook, "
-        "close_notebook, get_cells, get_cell_content, write_cell, delete_cell, evaluate_cell, execute_code, "
-        "execute_code_notebook, execute_selection, batch_commands, screenshot_notebook, screenshot_cell, "
+        "close_notebook, get_cells, get_cell_content, write_cell, delete_cell, set_cell_open, evaluate_cell, execute_code, "
+        "execute_code_notebook, execute_code_notebook_fold_input, execute_selection, batch_commands, screenshot_notebook, screenshot_cell, "
         "rasterize_expression, select_cell, scroll_to_cell, export_notebook, list_variables, get_variable, "
         "set_variable, clear_variables, get_expression_info, get_messages, open_notebook_file, run_script, "
         "trace_evaluation, time_expression, check_syntax, import_data, export_data, list_import_formats, "
@@ -2168,7 +2239,7 @@ async def cells(
 
 @_tool("lean")
 async def edit_cells(
-    action: Literal["write", "delete"],
+    action: Literal["write", "delete", "fold", "unfold"],
     content: str | list | dict | None = None,
     cell_id: str | None = None,
     style: str | None = None,
@@ -2176,7 +2247,9 @@ async def edit_cells(
     position: Literal["After", "Before", "End", "Beginning"] = "After",
     session_id: str | None = None,
 ) -> str:
-    r"""Edit notebook cells: write(content, style, position) | delete(cell_id).
+    r"""Edit notebook cells: write(content, style, position) | delete(cell_id) | fold(cell_id) | unfold(cell_id).
+
+    Fold/unfold changes only the specified Input cell's visibility. Pass the exact id from cells(action="list").
 
     String content defaults to Input. A nonempty segments array or {"segments": [...]} defaults to Text;
     a single formula/code object defaults to InlineFormula. Explicit style overrides the default.
@@ -2193,7 +2266,11 @@ async def edit_cells(
         if not cell_id:
             return _json_response({"success": False, "error": "delete requires cell_id"})
         return await delete_cell(cell_id, notebook, session_id)
-    return _lean_bad("action", "write|delete", "edit_cells(action='write', content='1+1')")
+    if action in ("fold", "unfold"):
+        if not cell_id or not cell_id.strip():
+            return _json_response({"success": False, "error": f"{action} requires cell_id"})
+        return await _set_cell_open(cell_id, notebook, session_id, cell_open=action == "unfold")
+    return _lean_bad("action", "write|delete|fold|unfold", "edit_cells(action='write', content='1+1')")
 
 
 @_tool("lean")
@@ -2208,8 +2285,23 @@ async def evaluate(
     session_id: str | None = None,
     timeout: int = 300,
     cursor: str | None = None,
+    fold_input: bool = False,
 ) -> str:
-    """Evaluate code. target: kernel | notebook | cell(cell_id) | selection. dry_run=True checks syntax; file= runs a .wl script; cursor= pages long output."""
+    """Evaluate code. target: kernel | notebook | cell(cell_id) | selection.
+
+    dry_run=True checks syntax; file= runs a .wl script; cursor= pages long output.
+    fold_input=True is only for new code with target="notebook". It folds the Input after synchronous
+    evaluation and output write. For frontend/interactive execution, fold the Input separately after evaluation.
+    """
+    if fold_input:
+        if target != "notebook":
+            return _json_response({"success": False, "error": "fold_input requires target='notebook'"})
+        if dry_run or file is not None or cell_id is not None or cursor is not None:
+            return _json_response(
+                {"success": False, "error": "fold_input cannot be combined with dry_run, file, cell_id, or cursor"}
+            )
+        if not code or not code.strip():
+            return _json_response({"success": False, "error": "fold_input requires non-empty code"})
     if cursor:
         return _lean_cursor_page(cursor)
     if code is not None and file:
@@ -2261,6 +2353,7 @@ async def evaluate(
     # Flag compact filtering to skip large-output summarisation: _lean_paginate
     # below serves the full output via cursor, so summarising here would drop it.
     _token = _lean_paginated.set(True)
+    fold_token = _notebook_fold_request.set(_NotebookFoldRequest(notebook)) if fold_input else None
     try:
         out = await execute_code(
             code,
@@ -2273,6 +2366,8 @@ async def evaluate(
             timeout=timeout,
         )
     finally:
+        if fold_token is not None:
+            _notebook_fold_request.reset(fold_token)
         _lean_paginated.reset(_token)
     return _lean_paginate(out)
 

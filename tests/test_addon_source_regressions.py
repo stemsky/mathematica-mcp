@@ -95,8 +95,8 @@ def test_addon_authenticated_dispatch_preserves_wire_contract():
     assert dispatch.count("result = dispatchCommand[command, params]") == 1
     assert '<|"id" -> id, "status" -> "error", "message" -> result["error"]|>' in dispatch
     assert '<|"id" -> id, "status" -> "success", "result" -> result|>' in dispatch
-    assert 'If[MemberQ[{"get_notebooks", "batch_commands"}, command],' in dispatch
-    assert "SelectedNotebook[], $MCPActiveNotebook" in dispatch
+    assert 'MemberQ[{"get_notebooks", "batch_commands"}, command], SelectedNotebook[],' in dispatch
+    assert "True, $MCPActiveNotebook" in dispatch
     assert dispatch.index("dispatchCommand[") < dispatch.index("truncateLargeResult[")
     assert dispatch.index("truncateLargeResult[") < dispatch.index("mcpStateDelta[")
     assert dispatch.endswith("maybeCompressResponse[response, params]\n];")
@@ -214,3 +214,102 @@ def test_addon_kernel_writer_renders_interactive_heads_as_boxes():
 def test_protocol_version_in_lockstep():
     assert "$MCPProtocolVersion = 4" in _addon_source()
     assert "ADDON_PROTOCOL_VERSION = 4" in CONNECTION_SOURCE.read_text(encoding="utf-8")
+
+
+def test_cell_visibility_command_uses_only_live_scoped_targets():
+    source = _addon_source()
+    dispatcher = _wl_definition(source, "dispatchCommand")
+    assert '"set_cell_open", cmdSetCellOpen[params]' in dispatcher
+    assert '"execute_code_notebook", cmdExecuteCodeNotebook[params]' in dispatcher
+    assert '"execute_code_notebook_fold_input", cmdExecuteCodeNotebook[params, True]' in dispatcher
+
+    command = _wl_definition(source, "cmdSetCellOpen")
+    assert command.index('StringTrim[spec] === ""') < command.index("resolveFoldNotebook[")
+    assert 'Lookup[params, "session_id", None], True]' in command
+    assert command.index("If[AssociationQ[nb], Return[nb]]") < command.index("resolveFoldCell[spec, nb]")
+    assert "resolveCellObject[" not in command
+
+    notebook = _wl_definition(source, "resolveExistingNotebook")
+    binding = _wl_definition(source, "resolveFoldNotebook")
+    assert "ToString[#, InputForm] === spec" in notebook
+    assert "MatchQ[matches, {_NotebookObject}]" in notebook
+    assert "Lookup[$MCPSessionNotebooks, sessionId, None]" in binding
+    assert "requested =!= bound" in binding
+    for code in (command, notebook, binding):
+        assert not any(name in code for name in ("CreateDocument[", "InputNotebook[", "resolveNotebook["))
+
+    resolver = _wl_definition(source, "resolveFoldCell")
+    assert "If[nb === None, Return[None]]" in resolver  # Numeric IDs require an identified Notebook.
+    assert "Notebooks[], {}]], {nb}" in resolver  # A scoped exact lookup cannot scan other notebooks.
+    assert "ToString[#, InputForm] === spec" in resolver
+    assert "MatchQ[matches, {_CellObject}]" in resolver
+    assert "ToExpression[" not in resolver and "ReleaseHold[" not in resolver
+    numeric = _wl_definition(source, "uniqueNotebookCellById")
+    assert "Cells[nb, CellID -> cellId]" in numeric and "MatchQ[matches, {_CellObject}]" in numeric
+
+
+def test_folding_assigns_only_input_cellopen_and_verifies_readback():
+    source = _addon_source()
+    setter = _wl_definition(source, "setInputCellOpen")
+    assignment = "CurrentValue[cell, CellOpen] = open"
+    require_live = "!liveCellInNotebookQ[cell, nb]"
+    assert setter.count(assignment) == 1 and setter.count(require_live) == 2
+    assert setter.index(require_live) < setter.index('style =!= "Input"') < setter.index(assignment)
+    assert "previous =!= open" in setter  # Idempotent; do not write an already-confirmed state.
+    assert setter.index(assignment) < setter.index("CurrentValue[cell, CellOpen], $Failed]] =!= open")
+    for action in (
+        "SelectionMove",
+        "NotebookWrite",
+        "NotebookDelete",
+        "EvaluateCells",
+        "CellGroupOpen",
+        "FrontEndToken",
+    ):
+        assert action not in setter and action not in _wl_definition(source, "cmdSetCellOpen")
+
+    state = source.split("$MCPStateDeltaCommands = {", 1)[1].split("};", 1)[0]
+    assert '"set_cell_open"' in state and '"execute_code_notebook_fold_input"' in state
+    framing = _wl_definition(source, "processAuthenticatedCommand")
+    assert 'resolveExistingNotebook[Lookup[result, "notebook_id", None]]' in framing
+
+
+def test_notebook_opt_in_folds_only_after_exact_output_write():
+    source = _addon_source()
+    cmd = _wl_definition(source, "cmdExecuteCodeNotebook")
+    assert cmd.index("resolveFoldNotebook[nbSpec, sessionId]") < cmd.index("resolveNotebook[nbSpec, sessionId]")
+    assert cmd.index("If[AssociationQ[nb], Return[nb]]") < cmd.index("resolveNotebook[nbSpec, sessionId]")
+    assert cmd.index("If[strictTarget, Return[") < cmd.index("CreateDocument[")
+
+    write = _wl_definition(source, "writeTrackedNotebookCell")
+    assert write.index("before = Quiet[Check[Cells[nb, CellID -> cellId]") < write.index("If[before =!= {}")
+    assert write.index('If[before =!= {}, Return[Missing["NotWritten"]]]') < write.index("SelectionMove[")
+    assert write.index("NotebookWrite[") < write.index("uniqueNotebookCellById[nb, cellId]")
+    assert 'Missing["NotWritten"]' not in write.split("NotebookWrite[", 1)[1]  # Uncertain write is never replayed.
+
+    kernel = _wl_definition(source, "executeCodeNotebookKernel")
+    find_input = "writeTrackedNotebookCell[nb, inputCell, inputCellId]"
+    verify_input = "!liveCellInNotebookQ[inputCellObj, nb], Return[unverifiedNotebookInput[nb]]"
+    write_output = "writeTrackedNotebookCell[nb, Append[outputCell, CellID -> outputCellId], outputCellId]"
+    verify_output = "!liveCellInNotebookQ[outputCellObj, nb]"
+    untracked_output = 'If[outputCellObj === Missing["NotWritten"]'
+    fold = "setInputCellOpen[inputCellObj, nb, False]"
+    assert kernel.index(find_input) < kernel.index(verify_input) < kernel.index("ReleaseHold[evalBody]")
+    assert kernel.index("ReleaseHold[evalBody]") < kernel.index(write_output) < kernel.index(verify_output)
+    assert (
+        kernel.index(write_output)
+        < kernel.index(untracked_output)
+        < kernel.index("NotebookWrite[nb, outputCell, After]")
+    )
+    assert kernel.index(verify_output) < kernel.index(fold) and kernel.count(fold) == 1
+    assert kernel.index('failed, <|"error"') < kernel.index(fold)
+
+    frontend = _wl_definition(source, "executeCodeNotebookFrontend")
+    assert (
+        frontend.index(find_input)
+        < frontend.index(verify_input)
+        < frontend.index('FrontEndTokenExecute[nb, "EvaluateCells"]')
+    )
+    assert frontend.count('FrontEndTokenExecute[nb, "EvaluateCells"]') == 1
+    assert "SelectedCells[nb], $Failed]] =!= {cell}" in frontend
+    assert "setInputCellOpen" not in frontend and "CellOpen" not in frontend
+    assert 'base["input_folded"] = False' in frontend

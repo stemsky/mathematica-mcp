@@ -221,10 +221,10 @@ The default `lean` profile exposes exactly 12 tools. Eleven are consolidated act
 | Tool | Actions / Key Params | Description |
 |------|---------------------|-------------|
 | `status()` | - | Connection, kernel version, profile, features, warm-path health (cold-execution count, idle timeout) |
-| `evaluate` | `target=kernel\|notebook\|cell\|selection`, `code`, `file`, `dry_run`, `timeout` | Primary execution tool. `dry_run=True` checks syntax; `file=` runs a `.wl` script. Interactive code (`Manipulate`/`Dynamic`/`Animate`) sent to a notebook is auto-detected and rendered via front-end evaluation (`evaluation_pending` contract) |
+| `evaluate` | `target=kernel\|notebook\|cell\|selection`, `code`, `file`, `dry_run`, `timeout`, `fold_input` | Primary execution tool. `fold_input=True` opts in for synchronous `target="notebook"` runs. Interactive code (`Manipulate`/`Dynamic`/`Animate`) keeps the front-end `evaluation_pending` contract. `dry_run=True` checks syntax; `file=` runs a `.wl` script. |
 | `notebooks` | `action=list\|info\|create\|open\|save\|close\|export`, `format` (save: `Notebook\|PDF\|HTML\|TeX`; export: `PDF\|HTML\|TeX\|Markdown`), `show_chatbar` | Notebook lifecycle management; on Mathematica ≥15 created notebooks suppress the chat sidebar unless `show_chatbar=True` |
 | `cells` | `action=list\|read\|select\|scroll` | Read/navigate notebook cells (supports `style`/`offset`/`limit` filters) |
-| `edit_cells` | `action=write\|delete` | Write or delete notebook cells |
+| `edit_cells` | `action=write\|delete\|fold\|unfold`, `cell_id` | Write/delete cells or change the visibility of one exact `Input` cell without changing its content or output group |
 | `screenshot` | `scope=notebook\|cell\|expression` | Capture a PNG |
 | `kernel` | `action=state\|messages\|restart\|load_package\|packages\|inspect` | Kernel admin and message inspection |
 | `vars` | `action=list\|get\|set\|clear\|clear_all` | Kernel variable management (bare `clear` requires `name=` or `pattern=`) |

@@ -66,9 +66,10 @@ def _conn_for(response: dict) -> MathematicaConnection:
     return conn
 
 
-def test_mutating_command_bumps_epoch(reset_cache):
+@pytest.mark.parametrize("command", ["write_cell", "execute_code_notebook_fold_input"])
+def test_mutating_command_bumps_epoch(reset_cache, command):
     before = cache.get_notebook_epoch()
-    _conn_for({"status": "ok", "result": {"success": True}}).send_command("write_cell", {})
+    _conn_for({"status": "ok", "result": {"success": True}}).send_command(command, {})
     assert cache.get_notebook_epoch() == before + 1
 
 
@@ -155,6 +156,30 @@ def test_mutation_forces_fresh_capture(reset_cache, counter_fake):
     img2 = asyncio.run(srv.screenshot(scope="notebook", notebook="nbA", cache=True))
     assert state["calls"] == 2
     assert img1 != img2
+
+
+@pytest.mark.parametrize("scope", ["notebook", "cell"])
+async def test_folding_and_unfolding_each_invalidate_cached_screenshots(reset_cache, counter_fake, monkeypatch, scope):
+    state = counter_fake(f"screenshot_{scope}")
+    opts = {"scope": scope, "notebook": "nbA", "cell_id": "CellObject[42]", "cache": True}
+    delta = {"notebook": "nbA", "cell_count": 2, "kernel_busy": False}
+    conns = iter(
+        _conn_for({"status": "success", "result": {"success": True, "cell_open": cell_open}, "state_delta": delta})
+        for cell_open in (False, True)
+    )
+    monkeypatch.setattr(srv, "get_addon_connection", lambda: next(conns))
+
+    before = await srv.screenshot(**opts)
+    assert await srv.screenshot(**opts) == before
+    folded = json.loads(await srv.edit_cells("fold", cell_id=opts["cell_id"], notebook=opts["notebook"]))
+    assert folded["cell_open"] is False and folded["state_delta"] == delta
+    after_fold = await srv.screenshot(**opts)
+    assert after_fold != before and await srv.screenshot(**opts) == after_fold
+    reopened = json.loads(await srv.edit_cells("unfold", cell_id=opts["cell_id"], notebook=opts["notebook"]))
+    assert reopened["cell_open"] is True and reopened["state_delta"] == delta
+    after_unfold = await srv.screenshot(**opts)
+    assert after_unfold != after_fold and await srv.screenshot(**opts) == after_unfold
+    assert state["calls"] == 3 and cache.get_notebook_epoch() == 2
 
 
 def test_cache_false_never_touches_cache(reset_cache, counter_fake):

@@ -58,6 +58,8 @@ _COMPACT_KEEP = frozenset(
         "executed_mode",
         "notebook_id",
         "cell_id",
+        "input_folded",
+        "fold_note",
         "transport_status",
         "error_families",
         "timed_out",

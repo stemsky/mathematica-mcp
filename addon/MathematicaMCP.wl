@@ -231,7 +231,8 @@ truncateLargeResult[result_Association] := Module[
    execute_code responses. Degrades to nulls when no frontend is attached. *)
 $MCPStateDeltaCommands = {
   "create_notebook", "close_notebook", "save_notebook", "open_notebook_file",
-  "write_cell", "delete_cell", "evaluate_cell", "execute_code_notebook",
+  "write_cell", "delete_cell", "set_cell_open", "evaluate_cell", "execute_code_notebook",
+  "execute_code_notebook_fold_input",
   "execute_selection", "select_cell", "scroll_to_cell",
   "get_notebooks", "get_notebook_info", "get_cells",
   "batch_commands"  (* sub-commands may mutate notebooks *)
@@ -289,14 +290,18 @@ processAuthenticatedCommand[id_, command_, params_] := Module[{result, response}
       <|"id" -> id, "status" -> "error", "message" -> result["error"]|>,
     MemberQ[$MCPStateDeltaCommands, command],
       <|"id" -> id, "status" -> "success", "result" -> result,
-        (* Report the command's resolved TARGET, not the focused notebook.
-           resolveNotebook / cmdCreateNotebook set $MCPActiveNotebook to the
-           target for every single-target command. Listing/batch commands have
-           no single target, so fall back to the focused notebook. *)
-        "state_delta" -> mcpStateDelta[
-          If[MemberQ[{"get_notebooks", "batch_commands"}, command],
-            SelectedNotebook[], $MCPActiveNotebook]
-        ]|>,
+         (* Report the command's resolved TARGET, not the focused notebook.
+            resolveNotebook / cmdCreateNotebook set $MCPActiveNotebook to the
+            target. Folding commands name the exact target in their receipt,
+            even when they leave the active routing state alone. *)
+         "state_delta" -> mcpStateDelta[
+           Which[
+             MemberQ[{"set_cell_open", "execute_code_notebook_fold_input"}, command],
+               resolveExistingNotebook[Lookup[result, "notebook_id", None]],
+             MemberQ[{"get_notebooks", "batch_commands"}, command], SelectedNotebook[],
+             True, $MCPActiveNotebook
+           ]
+         ]|>,
     True,
       <|"id" -> id, "status" -> "success", "result" -> result|>
   ];
@@ -406,6 +411,10 @@ jsonSanitize[value_] := Module[{v = value, sanitizedStr},
   ]
 ];
 
+notebookFileMatchesQ[nb_, spec_] := StringContainsQ[
+  ToString[NotebookFileName[nb] /. $Failed -> ""], spec, IgnoreCase -> True
+];
+
 resolveNotebook[spec_, sessionId_: None] := Module[{nb, held, candidates, editableNbs},
   If[StringQ[sessionId] && KeyExistsQ[$MCPSessionNotebooks, sessionId],
     nb = $MCPSessionNotebooks[sessionId];
@@ -421,11 +430,7 @@ resolveNotebook[spec_, sessionId_: None] := Module[{nb, held, candidates, editab
          If[MatchQ[held, HoldComplete[_NotebookObject]],
            ReleaseHold[held],
            SelectFirst[Notebooks[],
-             StringContainsQ[
-               ToString[NotebookFileName[#] /. $Failed -> ""],
-               spec,
-               IgnoreCase -> True
-             ] &,
+             notebookFileMatchesQ[#, spec] &,
              InputNotebook[]
            ]
          ]),
@@ -445,6 +450,34 @@ resolveNotebook[spec_, sessionId_: None] := Module[{nb, held, candidates, editab
 
   If[validNotebookQ[nb], $MCPActiveNotebook = nb];
   nb
+];
+
+(* Fail-closed variant for folding. Never change notebook focus or the active
+   routing state, select a different notebook, or create a missing target. *)
+resolveExistingNotebook[spec_] := Module[{notebooks, matches},
+  If[!StringQ[spec] || StringTrim[spec] === "", Return[None]];
+  notebooks = Quiet[Check[Notebooks[], {}]];
+  If[!ListQ[notebooks], Return[None]];
+  matches = Select[notebooks, ToString[#, InputForm] === spec &];
+  If[matches === {} && !StringStartsQ[StringTrim[spec], "NotebookObject["],
+    matches = Quiet[Select[notebooks, notebookFileMatchesQ[#, spec] &]]
+  ];
+  If[MatchQ[matches, {_NotebookObject}] && editableNotebookQ[First[matches]], First[matches], None]
+];
+
+resolveFoldNotebook[spec_, sessionId_, requireBoundSession_: False] := Module[{hasSession, bound, requested},
+  hasSession = StringQ[sessionId] && sessionId =!= "";
+  bound = If[hasSession, Lookup[$MCPSessionNotebooks, sessionId, None], None];
+  If[(bound =!= None && !editableNotebookQ[bound]) || (hasSession && TrueQ[requireBoundSession] && bound === None),
+    Return[<|"error" -> "No notebook found for session_id"|>]
+  ];
+  If[spec === None || spec === Null, Return[bound]];
+  requested = resolveExistingNotebook[spec];
+  If[requested === None, Return[<|"error" -> "No notebook found"|>]];
+  If[bound =!= None && requested =!= bound,
+    Return[<|"error" -> "Requested notebook does not match session_id"|>]
+  ];
+  requested
 ];
 
 resolveCellObject[spec_, nb_: None] := Module[{held, cellId, searchNbs, cells, targetNb},
@@ -471,6 +504,52 @@ resolveCellObject[spec_, nb_: None] := Module[{held, cellId, searchNbs, cells, t
   searchNbs = Select[Notebooks[], validNotebookQ];
   cells = Quiet @ Flatten[Cells[#, CellID -> cellId] & /@ searchNbs];
   If[ListQ[cells] && Length[cells] > 0, First[cells], spec]
+];
+
+uniqueNotebookCellById[nb_, cellId_] := Module[{matches},
+  matches = Quiet[Check[Cells[nb, CellID -> cellId], $Failed]];
+  If[MatchQ[matches, {_CellObject}], First[matches], None]
+];
+
+resolveFoldCell[spec_, nb_] := Module[{notebooks, matches},
+  If[IntegerQ[spec] || (StringQ[spec] && StringMatchQ[spec, DigitCharacter..]),
+    (* A numeric ID is only meaningful within a caller-identified notebook. *)
+    If[nb === None, Return[None]];
+    Return[uniqueNotebookCellById[nb, If[IntegerQ[spec], spec, FromDigits[spec]]]]
+  ];
+  If[!StringQ[spec] || !StringStartsQ[spec, "CellObject["], Return[None]];
+  (* Accept only exact live IDs returned by the list-cells API. Never evaluate
+     a supplied CellObject expression or fall back from a scoped lookup. *)
+  notebooks = If[nb === None, Quiet[Check[Notebooks[], {}]], {nb}];
+  If[!ListQ[notebooks], Return[None]];
+  matches = Select[Flatten[(Quiet[Check[Cells[#], {}]] &) /@ notebooks],
+    MatchQ[#, _CellObject] && ToString[#, InputForm] === spec &];
+  If[MatchQ[matches, {_CellObject}], First[matches], None]
+];
+
+liveCellInNotebookQ[cell_, nb_] := MatchQ[cell, _CellObject] && MatchQ[nb, _NotebookObject] &&
+  MemberQ[Quiet[Check[Cells[nb], {}]], cell];
+
+setInputCellOpen[cell_, nb_, open_] := Module[{style, previous, failure},
+  If[!liveCellInNotebookQ[cell, nb], Return[<|"error" -> "Invalid cell ID"|>]];
+  style = Quiet[Check[CurrentValue[cell, CellStyle], $Failed]];
+  If[ListQ[style], style = First[style, None]];
+  If[style =!= "Input", Return[<|"error" -> "Only Input cells can be folded or unfolded"|>]];
+
+  (* Invalidate screenshot caches if the write may have taken effect, even
+     if its readback cannot be verified. No selection or cell-group action. *)
+  failure = <|"success" -> False, "error" -> "Could not confirm the requested CellOpen state",
+    "notebook_id" -> ToString[nb, InputForm]|>;
+  previous = Quiet[Check[CurrentValue[cell, CellOpen], $Failed]];
+  If[previous === $Failed, Return[failure]];
+  If[previous =!= open && Quiet[Check[CurrentValue[cell, CellOpen] = open, $Failed]] === $Failed,
+    Return[failure]
+  ];
+  If[!liveCellInNotebookQ[cell, nb] || Quiet[Check[CurrentValue[cell, CellOpen], $Failed]] =!= open,
+    Return[failure]
+  ];
+  <|"success" -> True, "cell_open" -> open, "cell_id" -> ToString[cell, InputForm],
+    "notebook_id" -> ToString[nb, InputForm]|>
 ];
 
 notebookToAssoc[nb_NotebookObject] := Module[{filename, title, modified, visible},
@@ -549,10 +628,12 @@ dispatchCommand[command_, params_] := Module[{result, capturedMsgs},
       "get_cell_content", cmdGetCellContent[params],
       "write_cell", cmdWriteCell[params],
       "delete_cell", cmdDeleteCell[params],
+      "set_cell_open", cmdSetCellOpen[params],
       "evaluate_cell", cmdEvaluateCell[params],
 
       "execute_code", cmdExecuteCode[params],
       "execute_code_notebook", cmdExecuteCodeNotebook[params],
+      "execute_code_notebook_fold_input", cmdExecuteCodeNotebook[params, True],
       "execute_selection", cmdExecuteSelection[params],
       "batch_commands", cmdBatchCommands[params],
 
@@ -1129,6 +1210,22 @@ cmdDeleteCell[params_] := Module[{cell, nb, sessionId},
   <|"deleted" -> True|>
 ];
 
+cmdSetCellOpen[params_] := Module[{spec, nb, cell, open},
+  open = Lookup[params, "cell_open", None];
+  If[!MemberQ[{True, False}, open], Return[<|"error" -> "cell_open must be True or False"|>]];
+  spec = Lookup[params, "cell_id", None];
+  If[!IntegerQ[spec] && (!StringQ[spec] || StringTrim[spec] === ""),
+    Return[<|"error" -> "Invalid cell ID"|>]
+  ];
+  nb = resolveFoldNotebook[Lookup[params, "notebook", None], Lookup[params, "session_id", None], True];
+  If[AssociationQ[nb], Return[nb]];
+  cell = resolveFoldCell[spec, nb];
+  If[!MatchQ[cell, _CellObject], Return[<|"error" -> "Invalid cell ID"|>]];
+  If[nb === None, nb = Quiet[Check[ParentNotebook[cell], None]]];
+  If[!editableNotebookQ[nb], Return[<|"error" -> "No notebook found"|>]];
+  setInputCellOpen[cell, nb, open]
+];
+
 cmdEvaluateCell[params_] := Module[
   {cell, nb, maxWait, waitInterval, elapsed, syncMode, sessionId,
    pollCap, cellsBefore, cellsAfter, gotNewCell},
@@ -1411,11 +1508,14 @@ cmdBatchCommands[params_] := Module[{commands, results},
 ];
 
 (* Atomic notebook execution with kernel-mode fast path *)
-cmdExecuteCodeNotebook[params_] := Module[
-  {code, mode, syncMode, nb, createdNew, maxWait, timeout, sessionId, deterministicSeed, isolateContext, syncWait, nbSpec},
+cmdExecuteCodeNotebook[params_, foldInput_: False] := Module[
+  {code, mode, syncMode, nb, strictTarget, createdNew, maxWait, timeout, sessionId, deterministicSeed, isolateContext, syncWait, nbSpec},
 
   code = Lookup[params, "code", ""];
   If[code === "", Return[<|"error" -> "No code provided"|>]];
+  If[TrueQ[foldInput] && (!TrueQ[Lookup[params, "fold_input", False]] || !StringQ[code] || StringTrim[code] === ""),
+    Return[<|"error" -> "Notebook input folding requires fold_input=True and non-empty code"|>]
+  ];
 
   mode = Lookup[params, "mode", "kernel"];
   syncMode = resolveSyncMode[params];
@@ -1428,8 +1528,12 @@ cmdExecuteCodeNotebook[params_] := Module[
   nbSpec = Lookup[params, "notebook", None];
 
   createdNew = False;
-  nb = resolveNotebook[nbSpec, sessionId];
+  nb = If[TrueQ[foldInput], resolveFoldNotebook[nbSpec, sessionId], None];
+  If[AssociationQ[nb], Return[nb]];
+  strictTarget = MatchQ[nb, _NotebookObject];
+  If[nb === None, nb = resolveNotebook[nbSpec, sessionId]];
   If[nb === None || !validNotebookQ[nb],
+    If[strictTarget, Return[<|"error" -> "No notebook found"|>]];
     createdNew = True;
     nb = Quiet[Check[CreateDocument[{}, WindowTitle -> "Analysis"], $Failed]]
   ];
@@ -1442,19 +1546,42 @@ cmdExecuteCodeNotebook[params_] := Module[
   ];
 
   If[mode === "frontend",
-    executeCodeNotebookFrontend[nb, code, maxWait, timeout, syncMode, createdNew, sessionId, deterministicSeed, isolateContext, syncWait],
-    executeCodeNotebookKernel[nb, code, timeout, syncMode, createdNew, sessionId, deterministicSeed, isolateContext, syncWait]
+    executeCodeNotebookFrontend[nb, code, maxWait, timeout, syncMode, createdNew, sessionId, deterministicSeed, isolateContext, syncWait, foldInput],
+    executeCodeNotebookKernel[nb, code, timeout, syncMode, createdNew, sessionId, deterministicSeed, isolateContext, syncWait, foldInput]
   ]
 ];
 
-executeCodeNotebookKernel[nb_, code_, timeout_, syncMode_, createdNew_, sessionId_, deterministicSeed_, isolateContext_, syncWait_] := Module[
-  {result, messages, timing, isGraphics, renderAsBoxes, outputCell, outputBoxes, inputCellId, inputCellObj, ctx,
-   parseFailed = False, outputInput, truncatedOutput = False, printCapture = {}},
+(* Track only a cell that this write introduced. A missing, duplicate, or
+   previously present CellID never supplies a fallback handle. Missing["NotWritten"]
+   is returned only when tracking cannot begin; None may mean a write was attempted. *)
+writeTrackedNotebookCell[nb_, cell_, cellId_] := Module[{before, result},
+  If[!validNotebookQ[nb], Return[None]];
+  before = Quiet[Check[Cells[nb, CellID -> cellId], $Failed]];
+  If[before =!= {}, Return[Missing["NotWritten"]]];
+  If[Quiet[Check[SelectionMove[nb, After, Notebook], $Failed]] === $Failed, Return[None]];
+  result = Quiet[Check[NotebookWrite[nb, cell, After], $Failed]];
+  If[result =!= $Failed, uniqueNotebookCellById[nb, cellId], None]
+];
+
+unverifiedNotebookInput[nb_] := <|
+  "success" -> False, "error" -> "Could not verify the new Input cell; evaluation was not dispatched.",
+  "notebook_id" -> ToString[nb, InputForm], "input_folded" -> False,
+  "fold_note" -> "Could not verify the new Input cell; evaluation was not dispatched."
+|>;
+
+executeCodeNotebookKernel[nb_, code_, timeout_, syncMode_, createdNew_, sessionId_, deterministicSeed_, isolateContext_, syncWait_, foldInput_: False] := Module[
+  {result, messages, timing, isGraphics, renderAsBoxes, inputCell, outputCell, outputBoxes, inputCellId, inputCellObj, ctx,
+   outputCellId, outputCellObj, foldResult, parseFailed = False, outputInput, truncatedOutput = False, printCapture = {}},
 
   inputCellId = newCellId[];
-  SelectionMove[nb, After, Notebook];
-  NotebookWrite[nb, Cell[BoxData[code], "Input", CellID -> inputCellId], After];
-  inputCellObj = Quiet@Check[First[Cells[nb, CellID -> inputCellId]], None];
+  inputCell = Cell[BoxData[code], "Input", CellID -> inputCellId];
+  inputCellObj = If[TrueQ[foldInput],
+    writeTrackedNotebookCell[nb, inputCell, inputCellId],
+    SelectionMove[nb, After, Notebook];
+    NotebookWrite[nb, inputCell, After];
+    Quiet@Check[First[Cells[nb, CellID -> inputCellId]], None]
+  ];
+  If[TrueQ[foldInput] && !liveCellInNotebookQ[inputCellObj, nb], Return[unverifiedNotebookInput[nb]]];
 
   ctx = If[TrueQ[isolateContext], getSessionContext[sessionId], None];
 
@@ -1525,8 +1652,18 @@ executeCodeNotebookKernel[nb_, code_, timeout_, syncMode_, createdNew_, sessionI
       ]
   ];
 
-  SelectionMove[nb, After, Notebook];
-  NotebookWrite[nb, outputCell, After];
+  outputCellObj = If[TrueQ[foldInput] && result =!= $Failed && result =!= $Aborted,
+    (* Confirm this particular output exists before changing Input visibility. *)
+    outputCellId = newCellId[];
+    writeTrackedNotebookCell[nb, Append[outputCell, CellID -> outputCellId], outputCellId],
+    Missing["NotWritten"]
+  ];
+  If[outputCellObj === Missing["NotWritten"] && (!TrueQ[foldInput] || validNotebookQ[nb]),
+    (* Preserve the normal Output if its ID could not be reserved. Never
+       repeat a NotebookWrite that may already have produced the Output. *)
+    SelectionMove[nb, After, Notebook];
+    NotebookWrite[nb, outputCell, After]
+  ];
 
   If[syncMode =!= "none",
     FrontEndTokenExecute[nb, "Refresh"];
@@ -1586,13 +1723,22 @@ executeCodeNotebookKernel[nb_, code_, timeout_, syncMode_, createdNew_, sessionI
     |>;
     If[failed, response["error"] = errorType];
     If[truncatedOutput, response["truncated"] = True];
+    If[TrueQ[foldInput],
+      foldResult = Which[
+        failed, <|"error" -> "Automatic input folding was not applied because evaluation failed or timed out."|>,
+        !liveCellInNotebookQ[outputCellObj, nb], <|"error" -> "Could not verify the notebook Output cell; Input was not folded."|>,
+        True, setInputCellOpen[inputCellObj, nb, False]
+      ];
+      response["input_folded"] = TrueQ[Lookup[foldResult, "success", False]];
+      If[!response["input_folded"], response["fold_note"] = foldResult["error"]];
+    ];
     response
     ]
   ]
 ];
 
-executeCodeNotebookFrontend[nb_, code_, maxWait_, timeout_, syncMode_, createdNew_, sessionId_, deterministicSeed_, isolateContext_, syncWait_] := Module[
-  {cell, cellsBefore, cellsAfter, waitInterval, elapsed, inputCellId, inputCellObj, execCode,
+executeCodeNotebookFrontend[nb_, code_, maxWait_, timeout_, syncMode_, createdNew_, sessionId_, deterministicSeed_, isolateContext_, syncWait_, foldInput_: False] := Module[
+  {cell, cellsBefore, cellsAfter, waitInterval, elapsed, inputCell, inputCellId, inputCellObj, execCode,
    ctx, pollCap, gotNewCell},
 
   cellsBefore = Length[Cells[nb]];
@@ -1611,10 +1757,18 @@ executeCodeNotebookFrontend[nb_, code_, maxWait_, timeout_, syncMode_, createdNe
   ];
 
   inputCellId = newCellId[];
-  SelectionMove[nb, After, Notebook];
-  NotebookWrite[nb, Cell[BoxData[execCode], "Input", CellID -> inputCellId], After];
-  inputCellObj = Quiet@Check[First[Cells[nb, CellID -> inputCellId]], None];
-  cell = If[inputCellObj === None, Last[Cells[nb, CellStyle -> "Input"]], inputCellObj];
+  inputCell = Cell[BoxData[execCode], "Input", CellID -> inputCellId];
+  inputCellObj = If[TrueQ[foldInput],
+    writeTrackedNotebookCell[nb, inputCell, inputCellId],
+    SelectionMove[nb, After, Notebook];
+    NotebookWrite[nb, inputCell, After];
+    Quiet@Check[First[Cells[nb, CellID -> inputCellId]], None]
+  ];
+  If[TrueQ[foldInput],
+    If[!liveCellInNotebookQ[inputCellObj, nb], Return[unverifiedNotebookInput[nb]]];
+    cell = inputCellObj,
+    cell = If[inputCellObj === None, Last[Cells[nb, CellStyle -> "Input"]], inputCellObj]
+  ];
 
   (* Front-end evaluations run on the same kernel main link as this socket
      handler, so while we poll the dispatched cell cannot progress (measured on
@@ -1631,7 +1785,11 @@ executeCodeNotebookFrontend[nb_, code_, maxWait_, timeout_, syncMode_, createdNe
   pollCap = Min[maxWait, 0.2];
 
   waitInterval = 0.05;
-  SelectionMove[cell, All, Cell];
+  If[TrueQ[foldInput],
+    If[Quiet[Check[SelectionMove[cell, All, Cell], $Failed]] === $Failed ||
+       Quiet[Check[SelectedCells[nb], $Failed]] =!= {cell}, Return[unverifiedNotebookInput[nb]]],
+    SelectionMove[cell, All, Cell]
+  ];
   FrontEndTokenExecute[nb, "EvaluateCells"];
 
   elapsed = 0;
@@ -1715,6 +1873,12 @@ executeCodeNotebookFrontend[nb_, code_, maxWait_, timeout_, syncMode_, createdNe
         "has_warnings" -> hasWarnings,
         "message_count" -> Length[messages]
       |>;
+      If[TrueQ[foldInput],
+        (* The shared main link and notebook-wide cell-count check cannot
+           establish when this exact frontend evaluation has finished. *)
+        base["input_folded"] = False;
+        base["fold_note"] = "Automatic input folding is not available for frontend evaluation. Once evaluation finishes, use edit_cells(action='fold', cell_id=...) to fold its Input.";
+      ];
       If[gotNewCell,
         (* Output cell observed: evaluation actually completed. A $Aborted cell
            means the requested timeout fired (TimeConstrained). *)

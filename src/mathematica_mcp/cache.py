@@ -437,8 +437,10 @@ MUTATING_COMMANDS = frozenset(
         "open_notebook_file",
         "write_cell",
         "delete_cell",
+        "set_cell_open",
         "evaluate_cell",
         "execute_code_notebook",
+        "execute_code_notebook_fold_input",
         "execute_selection",
         "batch_commands",
     }

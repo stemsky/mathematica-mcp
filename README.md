@@ -142,6 +142,22 @@ Use `{"raw": "Cell[...]"}` or `{"type": "raw", "expr": "Cell[...]"}` for a trust
 }
 ```
 
+### Fold input cells
+
+In the lean profile, call `cells(action="list", style="Input")` and copy the exact live `id` of the input cell. Use `edit_cells(action="fold", cell_id=...)` to hide the input and `edit_cells(action="unfold", cell_id=...)` to show it again. To scope the operation, pass the same notebook ID or an already bound `session_id`. The reply confirms the resulting `cell_open` state.
+
+Folding changes only that input cell’s `CellOpen` option. It keeps the code, the cell group, and existing output cells intact. It does not run the code again, delete it, or redact it from the notebook.
+
+For a new notebook evaluation, opt in with `fold_input: true`:
+
+```json
+{"target": "notebook", "code": "Table[n^2, {n, 1, 5}]", "fold_input": true}
+```
+
+Synchronous notebook evaluation folds the new input only after a successful result is written. Check `input_folded` in the response; a successful evaluation alone does not confirm folding. Omitting `fold_input` keeps existing behavior. Interactive front-end evaluations (for example, `Manipulate`) do not auto-fold; once the output appears, use `edit_cells(action="fold", cell_id=...)` with the returned input ID.
+
+Both operations require the updated Python MCP server and the matching Wolfram addon. Restarting only the addon listener does not reload its definitions; see [how to reload the addon](addon/README.md#notebook-cells-stuck-at-running).
+
 ### Capture screenshots
 
 The lean `screenshot` tool returns a standard MCP `image/png` block first, followed by a short summary. SDK versions that support `structuredContent` also return the MIME type, width, height and PNG byte count there. A summary confirms capture, not that the client gave the image to its model.
