@@ -29,7 +29,7 @@ from .cache import (
     get_cached_expression as _get_cached,
 )
 from .config import FEATURES, PROFILE_TOOL_GROUPS
-from .connection import close_connection, get_addon_connection
+from .connection import _addon_cancellation, _AddonCancellation, close_connection, get_addon_connection
 from .constants import ExecutionPath as _EP
 from .error_analyzer import analyze_messages, format_error_for_llm
 from .guidance import (
@@ -453,7 +453,17 @@ async def _addon_result(
     params: dict | None = None,
     timeout: float | None = None,
 ) -> dict:
-    return await _run_blocking(_try_addon_command, command, params, timeout)
+    cancellation = _AddonCancellation()
+    # to_thread copies the request context without changing the synchronous
+    # shim signature or dropping the other request-local variables.
+    scope = _addon_cancellation.set(cancellation)
+    try:
+        return await _run_blocking(_try_addon_command, command, params, timeout)
+    except asyncio.CancelledError:
+        cancellation.cancel()
+        raise
+    finally:
+        _addon_cancellation.reset(scope)
 
 
 async def _addon_json(command: str, params: dict | None = None) -> str:

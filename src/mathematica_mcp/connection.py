@@ -6,6 +6,7 @@ import os
 import socket
 import threading
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -85,6 +86,34 @@ class _ResponseTooLarge(ValueError):
     pass
 
 
+class _AddonCancelled(Exception):
+    """A worker observed its caller cancelling before send was committed."""
+
+
+class _AddonCancellation:
+    """One cancellation/dispatch decision shared by an async caller and its worker."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._committed = False
+
+    def cancel(self) -> None:
+        with self._lock:
+            if not self._committed:
+                self._cancelled = True
+
+    def checkpoint(self, *, commit_send: bool = False) -> None:
+        with self._lock:
+            if self._cancelled:
+                raise _AddonCancelled("Addon command cancelled before dispatch")
+            if commit_send:
+                self._committed = True
+
+
+_addon_cancellation: ContextVar[_AddonCancellation | None] = ContextVar("addon_cancellation", default=None)
+
+
 def _take_frame(buffer: bytearray, limit: int, trace: _WireTrace | None) -> bytes | None:
     if trace is not None:
         trace.received_bytes = len(buffer)
@@ -148,7 +177,7 @@ class MathematicaConnection:
         with self._lock:
             return self._connect_locked()
 
-    def _connect_locked(self) -> bool:
+    def _connect_locked(self, *, cancellation: _AddonCancellation | None = None) -> bool:
         # The wire lock serializes ordinary connect/send and the probe. A separate
         # state lock lets shutdown interrupt an active recv without waiting for it.
         with self._socket_state:
@@ -163,8 +192,12 @@ class MathematicaConnection:
             # Windows can spend two seconds on each refused loopback connect.
             # This is only the connection attempt, not a limit on evaluation.
             candidate.settimeout(0.5 if self.host in {"localhost", "127.0.0.1"} else SOCKET_TIMEOUT)
+            if cancellation is not None:
+                cancellation.checkpoint()
             candidate.connect((self.host, self.port))
             candidate.settimeout(SOCKET_TIMEOUT)
+            if cancellation is not None:
+                cancellation.checkpoint()
             with self._socket_state:
                 if epoch != self._disconnect_epoch:
                     return False  # shutdown occurred during connect
@@ -174,6 +207,8 @@ class MathematicaConnection:
                 self._socket, candidate = candidate, None
             logger.info("Connected to Mathematica addon")
             return True
+        except _AddonCancelled:
+            raise  # close the unpublished candidate without arming retry backoff
         except Exception as e:
             logger.error("Failed to connect to Mathematica addon")
             self._last_error = str(e)
@@ -228,6 +263,9 @@ class MathematicaConnection:
         params: dict[str, Any] | None = None,
         timeout: float | None = None,
     ) -> dict[str, Any]:
+        cancellation = _addon_cancellation.get()
+        if cancellation is not None:
+            cancellation.checkpoint()  # cancellation while queued in the executor
         lock_wait_start = time.monotonic()
         trace = _WireTrace(command, True, lock_wait_start) if self._wire_diagnostics else None
         with self._lock:
@@ -239,10 +277,12 @@ class MathematicaConnection:
                 del self._lock_wait_times[: len(self._lock_wait_times) - self._MAX_METRIC_SAMPLES]
             sock = None
             try:
+                if cancellation is not None:
+                    cancellation.checkpoint()  # cancellation while waiting for the wire lock
                 if self._socket is None:
                     if trace is not None:
                         trace.record("connecting")
-                    if not self._connect_locked():
+                    if not self._connect_locked(cancellation=cancellation):
                         raise _addon_unavailable(self.last_error)
                 sock = self._socket
                 if sock is None:
@@ -261,6 +301,10 @@ class MathematicaConnection:
                 sock.settimeout(effective_timeout)
                 if trace is not None:
                     trace.record("sending")
+                if cancellation is not None:
+                    # This is the send commitment point. Never hold the token lock
+                    # during socket I/O or attempt to undo Wolfram work past it.
+                    cancellation.checkpoint(commit_send=True)
                 sock.sendall(request_bytes)
                 if trace is not None:
                     trace.record("waiting_for_first_byte")
@@ -288,6 +332,10 @@ class MathematicaConnection:
                     bump_notebook_epoch()
                 return result
 
+            except _AddonCancelled:
+                if trace is not None:
+                    trace.log_error("cancelled")
+                raise
             except TimeoutError:
                 if trace is not None:
                     trace.log_error("timeout")

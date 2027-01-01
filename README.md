@@ -111,6 +111,8 @@ Call `status` with `{"probe": true}` to send one `ping` to the addon. It uses a 
 
 On failure, `stage` distinguishes waiting for the lock (`waiting_for_lock`), opening the socket (`connecting`), waiting for the first reply bytes (`waiting_for_first_byte`), and receiving bytes without a full newline-delimited response (`waiting_for_lf`). TCP connection alone does not prove the addon handled a request. For additional transport timing, set `MATHEMATICA_WIRE_DIAGNOSTICS=1` in the Python server environment; the additional log lines contain only named stages, timings, byte counts, and fixed error categories, not request or response bodies.
 
+Cancelling an MCP call before the client commits to sending it prevents a queued addon command from being sent later. Cancellation is not a Wolfram interrupt: a command already committed for sending may still run, and the MCP server does not replay it. A probe can still report `waiting_for_lock` while one of those commands is finishing.
+
 ### Write cells with JSON content
 
 Pass structured `content` directly to `edit_cells` with `action: "write"` (or to `write_cell` in the classic/full profile, without `action`). A string keeps its existing behavior and defaults to style `Input`. A nonempty array, or an object `{"segments": [...]}`, defaults to `Text` and mixes literal strings with inline cells:
