@@ -12,6 +12,7 @@ from unittest.mock import patch
 import prepare_gateway as gateway
 
 ORIGIN = "https://local-test-fixture.trycloudflare.com"
+NAMED_ORIGIN = "https://gemini-image-probe.bitconcevol.online"
 FAKE_PASSWORD = "mock-value-not-a-secret"
 BRIDGE_SOURCE = gateway.WORKSPACE_ROOT / "gemini-mcp-bridge"
 
@@ -79,9 +80,30 @@ class PrepareGatewayTests(unittest.TestCase):
         self.assertEqual(module["STORE"].data, {"clients": {}, "access_tokens": {}, "refresh_tokens": {}})
         self.assertFalse((self.runtime / "oauth-store.json").exists())
 
+    def test_accepts_exact_named_probe_origin(self):
+        self.copy_source_fixture()
+        with patch.object(gateway.secrets, "token_urlsafe", return_value=FAKE_PASSWORD):
+            runtime = gateway.prepare_gateway(self.source, self.runtime, NAMED_ORIGIN)
+        config = json.loads((runtime / "bridge-config.json").read_text(encoding="utf-8"))
+        self.assertEqual(config["public_url"], NAMED_ORIGIN)
+        self.assertFalse((runtime / "oauth-store.json").exists())
+
     def test_rejects_non_tunnel_origins_before_any_writes(self):
         for origin in (
             "https://mcp-mma.bitconcevol.online",
+            "https://mcp-mma.bitconcevol.online/mcp",
+            "https://bitconcevol.online",
+            "https://other.bitconcevol.online",
+            "https://*.bitconcevol.online",
+            "http://gemini-image-probe.bitconcevol.online",
+            "https://GEMINI-IMAGE-PROBE.bitconcevol.online",
+            NAMED_ORIGIN + "/mcp",
+            NAMED_ORIGIN + "/",
+            NAMED_ORIGIN + "?query=1",
+            NAMED_ORIGIN + "#fragment",
+            NAMED_ORIGIN + ":443",
+            NAMED_ORIGIN + ".invalid",
+            NAMED_ORIGIN + "@invalid.example",
             "http://local-test-fixture.trycloudflare.com",
             ORIGIN + "/mcp",
             ORIGIN + "/",

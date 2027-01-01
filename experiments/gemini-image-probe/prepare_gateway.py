@@ -17,6 +17,7 @@ DEFAULT_LISTEN_PORT = 18766
 # Existing proxy, Mathematica, bridge, add-on, and tunnel metrics listeners.
 PRODUCTION_PORTS = {7897, 8765, 8766, 9881, 20241}
 QUICK_ORIGIN = re.compile(r"https://[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?[.]trycloudflare[.]com")
+NAMED_PROBE_ORIGIN = "https://gemini-image-probe.bitconcevol.online"
 
 
 class PreparationError(ValueError):
@@ -24,11 +25,15 @@ class PreparationError(ValueError):
 
 
 def _validate_origin_and_ports(public_url: str, probe_port: int, listen_port: int) -> None:
-    if not QUICK_ORIGIN.fullmatch(public_url) or public_url in {
+    quick_origin = QUICK_ORIGIN.fullmatch(public_url) is not None and public_url not in {
         "https://api.trycloudflare.com",
         "https://www.trycloudflare.com",
-    }:
-        raise PreparationError("--public-url must be an assigned https://<host>.trycloudflare.com origin, without /mcp")
+    }
+    if public_url != NAMED_PROBE_ORIGIN and not quick_origin:
+        raise PreparationError(
+            f"--public-url must be {NAMED_PROBE_ORIGIN} or an assigned https://<host>.trycloudflare.com origin,"
+            " without a path, query, fragment, or explicit port"
+        )
     for flag, port in (("--probe-port", probe_port), ("--listen-port", listen_port)):
         if type(port) is not int or not 1 <= port <= 65535 or port in PRODUCTION_PORTS:
             raise PreparationError(f"{flag} must be a valid, non-production TCP port")
@@ -198,7 +203,11 @@ def main(argv: list[str] | None = None) -> int:
         required=True,
         help="new directory under a private, local parent outside the workspace",
     )
-    parser.add_argument("--public-url", required=True, help="assigned Quick Tunnel HTTPS origin, without /mcp")
+    parser.add_argument(
+        "--public-url",
+        required=True,
+        help=f"{NAMED_PROBE_ORIGIN} or an assigned Quick Tunnel HTTPS origin, without /mcp",
+    )
     parser.add_argument(
         "--probe-port", type=int, default=DEFAULT_PROBE_PORT, help="verified probe upstream (default: 18765)"
     )

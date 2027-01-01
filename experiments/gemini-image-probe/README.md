@@ -21,18 +21,33 @@
 在仓库根目录用已安装 MCP SDK 的虚拟环境运行：
 
 ```powershell
-..venvScriptspython.exe -X utf8 experiments/gemini-image-probe/probe_server.py --port 18765 --log-receipts
+& ./.venv/Scripts/python.exe -X utf8 experiments/gemini-image-probe/probe_server.py --port 18765 --log-receipts
 ```
 
 探针只监听 `127.0.0.1:18765`，`GET /healthz` 只检查进程，MCP 入口为 `/mcp`。`--log-receipts` 在本机记录挑战编号、格式和判分答案，不记录 Base64。**不要把无认证的探针端口直接暴露到公网。**
 
 ```powershell
-..venvScriptspython.exe -X utf8 -B -m pytest -q -p no:cacheprovider experiments/gemini-image-probe/test_probe_server.py
+& ./.venv/Scripts/python.exe -X utf8 -B -m pytest -q -p no:cacheprovider experiments/gemini-image-probe/test_probe_server.py
 ```
 
 协议回归覆盖 `2025-03-26`、`2025-06-18` 和 `2025-11-25`。用同一固定测试图分别解码六种图片载体，PNG 字节完全一致。另用独立 HTTP 客户端实际完成 `initialize`、`tools/list` 和 `tools/call`，收到可解码的 408 × 88 PNG；这不等于 Gemini 能读到它。
 
-## 临时 HTTPS 接入（不使用现有 Mathematica 凭据）
+## Cloudflare 账号下的独立命名隧道
+
+固定测试域名是 `gemini-image-probe.bitconcevol.online`，不复用 `mcp-mma.bitconcevol.online`。在 Cloudflare Zero Trust 控制台的 **Networking → Tunnels → Create a tunnel** 选择 **Cloudflared**，新建 `gemini-image-probe`。创建后的连接器安装页可能展示令牌；由账号持有人操作，不要复制到聊天、项目或日志。控制台列表里出现新名称即为账号侧已创建；`Inactive` 不代表入口已上线。
+
+`cloudflared` 2026.12.2 的 `tunnel list/create/route dns` 控制面使用未配置环境代理的 HTTP Transport。必须经 `http://127.0.0.1:7897` 的环境下，不要只设置 `HTTPS_PROXY` 就运行这些带账号凭据的命令；改用已配置代理的浏览器进入控制台。命名隧道和 Quick Tunnel 的数据面都需要 Cloudflare 边缘端口 `7844`：HTTP/2 用 TCP，QUIC 用 UDP；Cloudflare 管理接口的 `443` 可达不表示连接器可用。
+
+验证连接器与独立网关之后，再为新隧道添加唯一的 **Published application**：`gemini-image-probe.bitconcevol.online` → `http://127.0.0.1:18766`。不覆盖现有 DNS，不使用裸探针的 `18765`，不改生产隧道、OAuth 存储或自启动任务。准备网关示例（`$runtime` 是工作区之外、尚不存在的私有目录）：
+
+```powershell
+& ./.venv/Scripts/python.exe -I -B experiments/gemini-image-probe/prepare_gateway.py --source-dir ../gemini-mcp-bridge --runtime-dir $runtime --public-url https://gemini-image-probe.bitconcevol.online
+& ./.venv/Scripts/python.exe -I -B (Join-Path $runtime server.py)
+```
+
+只有外部 HTTPS 下的 `/mcp` 匿名 `401`、OAuth 资源地址核对和已授权 MCP 调用分别通过，才在 Gemini 关联此入口。控制台创建、连接器在线、入口可用和客户端读图是四个独立验收项。
+
+## 临时 Quick Tunnel 对照（不使用现有 Mathematica 凭据）
 
 这是一次性测试部署，不是生产安装。使用单独的 OAuth 桥副本、独立存储和临时 HTTPS 地址；原 Mathematica 的 `8765`、OAuth 桥 `8766`、已有的命名隧道及 Gemini 关联均不需要重启或修改。公开入口只指向隔离的 `18766`，不能直接指向 `18765`。
 
@@ -41,8 +56,8 @@
 3. 用 Quick Tunnel 实际分配的 HTTPS origin 生成 OAuth 网关。`--source-dir` 指向本机已有的 OAuth 桥源码目录，`--runtime-dir` 必须是工作区之外、当前用户可访问且尚不存在的目录。生成器只读取两个源码文件，不读取或复制生产配置和 OAuth 存储。
 
 ```powershell
-..venvScriptspython.exe -I -B experiments/gemini-image-probe/prepare_gateway.py --source-dir <桥源码目录> --runtime-dir <新的私有目录> --public-url https://<临时主机>.trycloudflare.com
-..venvScriptspython.exe -I -B <新的私有目录>/server.py
+& ./.venv/Scripts/python.exe -I -B experiments/gemini-image-probe/prepare_gateway.py --source-dir ../gemini-mcp-bridge --runtime-dir $runtime --public-url $quickOrigin
+& ./.venv/Scripts/python.exe -I -B (Join-Path $runtime server.py)
 ```
 
 4. 在 Gemini 中填写临时 HTTPS URL 加 `/mcp` 之前，验证匿名 `/mcp` 返回 `401`，并核对 OAuth discovery 的 issuer 和 resource 都属于同一临时 origin。如果匿名请求能通过、地址不一致，或域名/TLS 不可用，停止接入；不要复用原 Mathematica 的生产授权。
