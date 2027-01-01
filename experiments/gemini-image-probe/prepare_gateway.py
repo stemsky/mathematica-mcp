@@ -124,6 +124,21 @@ def _patched_server(source: bytes, probe_port: int, listen_port: int) -> bytes:
             'page_html("Gemini Image Probe 授权审批", body)',
         ),
         (
+            "local-only OAuth denial",
+            '            if form.get("action") == "deny":\n'
+            '                ru = form.get("redirect_uri") or ""\n'
+            '                sep = "&" if "?" in ru else "?"\n'
+            '                loc = ru + sep + urllib.parse.urlencode({"error": "access_denied", "state": form.get("state") or ""})\n'
+            "                self._send_redirect(loc)\n"
+            "                return",
+            '            if form.get("action") == "deny":\n'
+            "                self._send_html(200, page_html(\n"
+            '                    "Gemini Image Probe 授权已拒绝",\n'
+            '                    "<h1>授权已拒绝</h1><p>未授予 Gemini Image Probe 访问权限。你可以关闭此页面。</p>",\n'
+            "                ))\n"
+            "                return",
+        ),
+        (
             "loopback listener",
             '    host = cfg.get("listen_host", "127.0.0.1")\n    port = int(cfg.get("listen_port", 8766))',
             '    host, port = cfg.get("listen_host"), cfg.get("listen_port")\n'

@@ -38,6 +38,8 @@
 
 `cloudflared` 2026.12.2 的 `tunnel list/create/route dns` 控制面使用未配置环境代理的 HTTP Transport。必须经 `http://127.0.0.1:7897` 的环境下，不要只设置 `HTTPS_PROXY` 就运行这些带账号凭据的命令；改用已配置代理的浏览器进入控制台。命名隧道和 Quick Tunnel 的数据面都需要 Cloudflare 边缘端口 `7844`：HTTP/2 用 TCP，QUIC 用 UDP；Cloudflare 管理接口的 `443` 可达不表示连接器可用。
 
+本次已另获明确授权，只让测试连接器和 Cloudflare 检查直连，不调整全局代理；Git 仍走 `7897`。使用已安装的 `cloudflared` 的独立副本及回环指标端口 `28241`，避免既有看门狗把测试进程当成生产进程。用户从新隧道的控制台把令牌保存到工作区外的私有文件，用 `run --token-file` 传路径；不要将令牌放进进程参数、环境变量、聊天或版本库，不运行 `service install`。`--protocol http2` 使用正常的官方边缘发现与证书校验，不需要临时隧道的注册适配器或回环中继。
+
 验证连接器与独立网关之后，再为新隧道添加唯一的 **Published application**：`gemini-image-probe.bitconcevol.online` → `http://127.0.0.1:18766`。不覆盖现有 DNS，不使用裸探针的 `18765`，不改生产隧道、OAuth 存储或自启动任务。准备网关示例（`$runtime` 是工作区之外、尚不存在的私有目录）：
 
 ```powershell
@@ -45,7 +47,7 @@
 & ./.venv/Scripts/python.exe -I -B (Join-Path $runtime server.py)
 ```
 
-只有外部 HTTPS 下的 `/mcp` 匿名 `401`、OAuth 资源地址核对和已授权 MCP 调用分别通过，才在 Gemini 关联此入口。控制台创建、连接器在线、入口可用和客户端读图是四个独立验收项。
+外部 HTTPS 的 `/mcp` 匿名 `401` 和 OAuth 资源地址核对通过后，再在 Gemini 关联此入口，并用新应用完成授权的 MCP 调用。网关使用新生成的 OAuth 存储；如果用户拒绝审批，新网关仅返回本地提示，不跳转或发出授权码。控制台创建、连接器在线、入口可用、授权和客户端读图各自验收。
 
 ## 临时 Quick Tunnel 对照（不使用现有 Mathematica 凭据）
 
@@ -67,7 +69,8 @@
 
 ### 当前部署验证
 
-- 2027-01-01：账号持有人在 Cloudflare 控制台确认已新建 `gemini-image-probe` 命名隧道。尚未启动新连接器或为测试域名添加 DNS 路由，也没有关联 Gemini；未采集连接器令牌。既有 Mathematica 隧道本机就绪检查仍为 4 条连接。
+- 2027-01-01：账号持有人创建的 `gemini-image-probe` 命名隧道已上线；两个官方边缘直连使用该版本内置 CA 通过 TLS 1.3 验证，新连接器 `/ready` 回报 4 条连接。用户新增唯一的测试路由；外网 HTTPS 匿名 `/mcp` 返回 `401`，OAuth issuer/resource 正确，`/healthz` 返回 `200`，`/receipts` 返回 `404`。原 Mathematica 隧道仍为 4 条连接，原 OAuth 未改。
+- 原生 Gemini 已独立关联 **Gemini Image Probe**，同一列表中保留原 **Mathematica MCP**。离线集成测试验证新网关正常 PKCE 授权、原生图片与 Base64 文本可解出相同 PNG；模型能否实际读到像素仍须用下节的挑战编号判分。
 - 独立本机 MCP 工具发现与合成图片回包已通过。通过 `7897` 注册 Quick Tunnel 成功，但代理上的 CONNECT 返回 `200` 后，Cloudflare 两个边缘区域都在 TLS 握手完成前断开；改用官方解析出的边缘 IP 对照后仍断开。没有降低 TLS 校验、绕行代理或使用原 OAuth 配置。
 - 临时地址未进入 Gemini，原应用未被替换或断开。本次的远端结果是**未测**，不是 Gemini 不支持这些载体的证据。若条件允许，换独立可达的 HTTPS 入口后，再按下节验收。
 
