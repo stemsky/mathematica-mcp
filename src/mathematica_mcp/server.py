@@ -29,7 +29,7 @@ from .cache import (
     get_cached_expression as _get_cached,
 )
 from .config import FEATURES, PROFILE_TOOL_GROUPS
-from .connection import close_connection, get_mathematica_connection
+from .connection import close_connection, get_addon_connection
 from .constants import ExecutionPath as _EP
 from .error_analyzer import analyze_messages, format_error_for_llm
 from .guidance import (
@@ -751,7 +751,7 @@ def _try_addon_command(
     timeout: float | None = None,
 ) -> dict:
     try:
-        conn = get_mathematica_connection()
+        conn = get_addon_connection()
         return conn.send_command(command, params or {}, timeout=timeout)
     except Exception as e:
         return {"success": False, "error": str(e)}
@@ -2039,8 +2039,14 @@ def _lean_cursor_page(cursor: str) -> str:
 
 
 @_tool("lean")
-async def status() -> str:
-    """Connection, kernel version, active profile, features, and warm-path health (cold-execution count, idle timeout). No params."""
+async def status(probe: bool = False) -> str:
+    """Connection, kernel version, profile, features, and warm-path health. probe=True only pings the addon (up to 3s including queueing; no notebook queries or kernel fallback)."""
+    if probe:
+        try:
+            conn = get_addon_connection()
+        except ValueError:
+            return _json_response({"success": False, "stage": "before_send", "error": "invalid_configuration"})
+        return _json_response(await conn.probe_ping())
     merged: dict[str, Any] = {}
     for getter in (get_mathematica_status, get_feature_status):
         try:

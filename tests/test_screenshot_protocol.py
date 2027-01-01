@@ -182,6 +182,11 @@ def test_google_format_is_request_local_in_stateful_http(monkeypatch, tiny_png, 
         mcp.middleware.remove(srv._lean_text_content_middleware)
     png = tiny_png()
     monkeypatch.setattr(srv, "screenshot_notebook", AsyncMock(return_value=Image(data=png, format="png")))
+    normal_status = AsyncMock(return_value=json.dumps({"connection_mode": "kernel_only", "kernel_version": 15.0}))
+    probe_payload = {"success": True, "stage": "complete", "pong": True, "protocol_version": 4}
+    probe_ping = AsyncMock(return_value=probe_payload)
+    monkeypatch.setattr(srv, "get_mathematica_status", normal_status)
+    monkeypatch.setattr(srv, "get_addon_connection", lambda: SimpleNamespace(probe_ping=probe_ping))
     app = build_http_app(HttpServerConfig(json_response=json_response), server=mcp)
     headers = {"Accept": "application/json, text/event-stream"}
     google = {"X-Mathematica-MCP-Result-Format": "text-content"}
@@ -221,6 +226,10 @@ def test_google_format_is_request_local_in_stateful_http(monkeypatch, tiny_png, 
         assert [tool["name"] for tool in tools if "outputSchema" not in tool] == ["screenshot"]
         screenshot_tool = next(tool for tool in tools if tool["name"] == "screenshot")
         assert "ctx" not in screenshot_tool["inputSchema"]["properties"]
+        status_tool = next(tool for tool in tools if tool["name"] == "status")
+        probe_field = status_tool["inputSchema"]["properties"]["probe"]
+        assert probe_field["type"] == "boolean" and probe_field["default"] is False
+        assert "probe" not in status_tool["inputSchema"].get("required", [])
         expected_tools = [{k: v for k, v in tool.items() if k != "outputSchema"} for tool in tools]
         assert google_tools == (expected_tools if with_middleware else tools)
         assert _http_result(request(4, "tools/list"), 4)["tools"] == tools
@@ -254,6 +263,25 @@ def test_google_format_is_request_local_in_stateful_http(monkeypatch, tiny_png, 
         assert "scope=cell requires cell_id" in error_text["text"]
         typed_error = call(13, "guide", {"topic": "invalid"})
         assert typed_error["isError"] is True and call(14, "guide", {"topic": "invalid"}, google) == typed_error
+
+        normal = call(15, "status")
+        assert call(16, "status", {"probe": False}) == normal
+        normal_payload = json.loads(normal["content"][0]["text"])
+        assert normal_payload["connection_mode"] == "kernel_only" and normal_payload["features"]["profile"] == "lean"
+        normal_google = call(17, "status", extra_headers=google)
+        assert normal_google == (
+            {k: v for k, v in normal.items() if k != "structuredContent"} if with_middleware else normal
+        )
+        probe = call(18, "status", {"probe": True})
+        probe_google = call(19, "status", {"probe": True}, google)
+        assert probe["isError"] is False
+        (probe_text,) = probe["content"]
+        assert probe_text["type"] == "text" and json.loads(probe_text["text"]) == probe_payload
+        assert probe["structuredContent"] == {"result": probe_text["text"]}
+        assert probe_google == (
+            {k: v for k, v in probe.items() if k != "structuredContent"} if with_middleware else probe
+        )
+        assert normal_status.await_count == 3 and probe_ping.await_count == 2
 
 
 def test_google_format_preserves_modern_protocol_envelope(monkeypatch):

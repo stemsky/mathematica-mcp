@@ -187,18 +187,18 @@ RestartMCPServer[]
 Then set `MATHEMATICA_PORT=9882` environment variable for the Python client.
 
 ### Server Won't Start
-Check for existing socket:
+In the existing Mathematica notebook kernel, check whether this addon owns a listener:
+
 ```mathematica
-Close /@ Sockets[]  (* Close all sockets *)
-StartMCPServer[]
+MathematicaMCP`MCPServerStatus[]
 ```
 
+This reports listener state, not whether a request completed. If the server is stopped, use ``MathematicaMCP`StartMCPServer[]``. If the port is occupied by another application, identify the owner before changing the port; do not close unrelated sockets.
+
 ### Commands Not Working
-Enable debug mode:
-```mathematica
-MathematicaMCP`Private`$MCPDebug = True;
-```
-Then watch the Mathematica Messages window for debug output.
+From the lean MCP client, call `status` with `{"probe": true}` once. It reports whether the client was still waiting for its lock or whether it sent the ping and got no reply. If it returns `pong`, try the specific notebook operation separately. Do not poll this probe or repeatedly queue ordinary `status` calls while a request is stuck.
+
+If transport timing is needed, use `MATHEMATICA_WIRE_DIAGNOSTICS=1` in the Python MCP process. Leave the Wolfram addon's `$MCPDebug` off in routine use; that older debug mode can print raw messages.
 
 ### Notebook Cells Stuck at "Running..."
 
@@ -207,3 +207,5 @@ This means the main link is blocked by a previous computation. The preemptive li
 **Fix:** Restart the kernel (Evaluation > Quit Kernel > Local), then re-run `StartMCPServer[]`.
 
 **Note:** `RestartMCPServer[]` only restarts the TCP socket listener - it does **not** clear the main link queue. Use it only when the MCP connection itself is broken (timeouts with no response).
+
+Restarting the listener does not reload changed addon code. To load an updated package without restarting the kernel, wait for evaluations to finish, then run `StopMCPServer[]`, `Get["/absolute/path/to/MathematicaMCP.wl"]`, and `StartMCPServer[]` in that same Mathematica notebook kernel. Check that the package loaded before starting the listener. This briefly disconnects MCP clients.
