@@ -200,11 +200,33 @@ From the lean MCP client, call `status` with `{"probe": true}` once. It reports 
 
 If transport timing is needed, use `MATHEMATICA_WIRE_DIAGNOSTICS=1` in the Python MCP process. Leave the Wolfram addon's `$MCPDebug` off in routine use; that older debug mode can print raw messages.
 
+A direct `ping` is authenticated but does not enter `UsingFrontEnd`. To diagnose a sent request with no reply, enable the optional in-memory trace in the existing notebook kernel, run one probe, then read and disable the trace:
+
+```mathematica
+MathematicaMCP`Private`$MCPWireStages = {};
+MathematicaMCP`Private`$MCPWireTraceEnabled = True;
+(* Call status with {"probe": true} from the MCP client. Then evaluate: *)
+MathematicaMCP`Private`$MCPWireStages
+(* After reading the result: *)
+MathematicaMCP`Private`$MCPWireTraceEnabled = False;
+MathematicaMCP`Private`$MCPWireStages = {};
+```
+
+The trace holds up to 24 fixed stage names, with no request contents. An empty trace means no callback entry was recorded; `write_returned` means `BinaryWrite` returned, not that the client received the frame.
+
+### A listener is present but the callback never starts
+
+A bound port and a registered `DataReceived` handler do not prove that a socket event was delivered to the handler. If a fresh, one-shot `status` probe reports `waiting_for_first_byte` with `received_bytes: 0` and a verified, enabled trace records no `callback_entry`, do not keep sending requests. This is different from a trace that reaches `attach_intent` or `dispatch`: it does not identify a front-end call that is blocking.
+
+In a verified Windows/Wolfram 15 incident, the affected notebook kernel could still evaluate notebook input, but no socket callback entry was recorded for the probes. Restarting the listener, reloading the package, and re-registering the callback in that same kernel did not restore replies. A **new Local notebook kernel** restored replies, normal `status`, and the screenshot path. This does not identify the original trigger.
+
+If you choose that recovery, first save affected notebooks and any in-memory values or results you need. **Evaluation > Quit Kernel > Local** resets variables, definitions, and evaluations shared by that kernel. Start the new kernel by evaluating a notebook cell; if the addon is configured to autoload, it will bind its listener again. Verify one probe returns `pong`, then test the specific operation (for screenshots, use an expression that renders only synthetic pixels). There is no need to restart the HTTP or OAuth bridge for this recovery.
+
 ### Notebook Cells Stuck at "Running..."
 
-This means the main link is blocked by a previous computation. The preemptive link (used by `execute_code` and MCP commands) remains fast - this is why `Manipulate` sliders can still respond while cells show "Running...".
+A previous computation can block the main link while the preemptive link remains usable. For example, a `Manipulate` slider may still respond while a notebook cell shows "Running...".
 
-**Fix:** Restart the kernel (Evaluation > Quit Kernel > Local), then re-run `StartMCPServer[]`.
+If you choose to restart the kernel, follow the save and recovery precautions above; rerun `StartMCPServer[]` only if your fresh kernel does not autoload the listener.
 
 **Note:** `RestartMCPServer[]` only restarts the TCP socket listener - it does **not** clear the main link queue. Use it only when the MCP connection itself is broken (timeouts with no response).
 

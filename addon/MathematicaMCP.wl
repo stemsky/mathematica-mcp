@@ -14,6 +14,8 @@ Begin["`Private`"];
 If[!ValueQ[$MCPPort], $MCPPort = 9881];
 If[!ValueQ[$MCPListener], $MCPListener = None];
 If[!ValueQ[$MCPDebug], $MCPDebug = False];
+If[!ValueQ[$MCPWireTraceEnabled], $MCPWireTraceEnabled = False];
+If[!ValueQ[$MCPWireStages], $MCPWireStages = {}];
 If[!ValueQ[$MCPHost], $MCPHost = "127.0.0.1"];
 If[!ValueQ[$MCPAuthToken],
   $MCPAuthToken = Quiet[Check[Environment["MATHEMATICA_MCP_TOKEN"], ""]]
@@ -37,6 +39,14 @@ debugLog[msg_] := Module[{},
   ]
 ];
 
+(* Independent of debugLog: fixed stage names only, kept in memory. *)
+wireStage[stage : ("callback_entry" | "frame_complete" | "authenticated" | "attach_intent" |
+    "attach_entered" | "dispatch" | "write_start" | "write_returned")] := If[TrueQ[$MCPWireTraceEnabled],
+  With[{stages = Append[$MCPWireStages, stage]},
+    $MCPWireStages = Take[stages, -Min[24, Length[stages]]]
+  ]
+];
+
 (* ============================================================================ *)
 (* SERVER MANAGEMENT                                                            *)
 (* ============================================================================ *)
@@ -48,13 +58,10 @@ StartMCPServer[] := Module[{},
   ];
   
   (* Socket callbacks do not inherit a dynamically scoped UsingFrontEnd.
-     Restore it only if the listener was started with a front end attached. *)
+     Capture the startup state; attach only when an authenticated command needs it. *)
   With[{hadFrontEnd = TrueQ[$Notebooks]},
     $MCPListener = SocketListen[{ $MCPHost, $MCPPort },
-      Function[packet, If[hadFrontEnd && !TrueQ[$Notebooks],
-        UsingFrontEnd[handleConnection[packet]],
-        handleConnection[packet]
-      ]],
+      Function[packet, handleConnection[packet, hadFrontEnd]],
       HandlerFunctionsKeys -> {"SourceSocket", "DataBytes"}
     ]
   ];
@@ -97,9 +104,10 @@ responseJSON[value_] := ByteArrayToString[
   ExportByteArray[value, "RawJSON", "Compact" -> True], "UTF-8"
 ];
 
-handleConnection[assoc_Association] := Module[
+handleConnection[assoc_Association, startedWithFE_] := Module[
   {socket, dataBytes, bufferKey, existing, newChunk, combined, messages, responseStrs},
-  
+
+  wireStage["callback_entry"];
   socket = assoc["SourceSocket"];
   dataBytes = assoc["DataBytes"];
   bufferKey = ToString[socket, InputForm];
@@ -122,7 +130,9 @@ handleConnection[assoc_Association] := Module[
   
   If[StringLength[combined] > $MCPMaxMessageBytes,
     responseStrs = {"{\"status\":\"error\",\"message\":\"Request too large\"}\n"};
+    wireStage["write_start"];
     BinaryWrite[socket, StringToByteArray[StringJoin[responseStrs]]];
+    wireStage["write_returned"];
     $MCPBuffers = KeyDrop[$MCPBuffers, bufferKey];
     Return[];
   ];
@@ -137,6 +147,7 @@ handleConnection[assoc_Association] := Module[
   responseStrs = Map[
     Function[msg,
       Module[{request, response, responseStr},
+        wireStage["frame_complete"];
         debugLog["Received message: " <> StringTake[msg, UpTo[200]]];
         request = Quiet[ImportString[msg, "RawJSON"]];
         
@@ -147,7 +158,7 @@ handleConnection[assoc_Association] := Module[
         
         response = If[!AssociationQ[request],
           <|"status" -> "error", "message" -> "Invalid JSON request"|>,
-          processCommand[request]
+          processCommand[request, startedWithFE]
         ];
         
         responseStr = Quiet[Check[responseJSON[response], None]];
@@ -170,7 +181,9 @@ handleConnection[assoc_Association] := Module[
   
   If[Length[responseStrs] > 0,
     debugLog["Sending: " <> StringTake[StringJoin[responseStrs], UpTo[200]]];
+    wireStage["write_start"];
     BinaryWrite[socket, StringToByteArray[StringJoin[responseStrs], "UTF-8"]];
+    wireStage["write_returned"];
   ];
 ];
 
@@ -179,7 +192,7 @@ handleConnection[assoc_Association] := Module[
 (* ============================================================================ *)
 
 (* Truncate oversized string fields in a result Association to stay within
-   the wire budget. Applied in processCommand before JSON serialization.
+   the wire budget. Applied before JSON serialization.
    This is targeted hardening for execute_code/notebook output fields. *)
 truncateLargeResult[result_] := result /; !AssociationQ[result];
 truncateLargeResult[result_Association] := Module[
@@ -239,8 +252,8 @@ mcpStateDelta[nb_] := Quiet @ Check[
   <|"notebook" -> Null, "cell_count" -> 0, "kernel_busy" -> False|>
 ];
 
-processCommand[request_Association] := Module[
-  {id, command, params, token, result, response},
+processCommand[request_Association, startedWithFE_] := Module[
+  {id, command, params, token},
 
   id = Lookup[request, "id", CreateUUID[]];
   command = Lookup[request, "command", "unknown"];
@@ -252,7 +265,20 @@ processCommand[request_Association] := Module[
   If[StringQ[$MCPAuthToken] && StringLength[$MCPAuthToken] > 0 && token =!= $MCPAuthToken,
     Return[<|"id" -> id, "status" -> "error", "message" -> "Unauthorized"|>]
   ];
+  wireStage["authenticated"];
 
+  If[command =!= "ping" && TrueQ[startedWithFE] && !TrueQ[$Notebooks],
+    wireStage["attach_intent"];
+    UsingFrontEnd[
+      wireStage["attach_entered"];
+      processAuthenticatedCommand[id, command, params]
+    ],
+    processAuthenticatedCommand[id, command, params]
+  ]
+];
+
+processAuthenticatedCommand[id_, command_, params_] := Module[{result, response},
+  wireStage["dispatch"];
   result = dispatchCommand[command, params];
 
   (* Safety net: truncate oversized string fields before serialization *)
