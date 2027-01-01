@@ -160,6 +160,18 @@ With SDK 2.4.1, core lean tools that already return the same value in `TextConte
 
 Without the header, HTTP keeps the standard output; stdio is unaffected. This format does not convert the PNG into text, publish it, or guarantee that Gemini sends it to its model.
 
+### Gemini embedded screenshot compatibility
+
+For Gemini, set `X-Mathematica-MCP-Screenshot-Format: embedded-resource` on authenticated upstream `tools/call` requests through its dedicated Streamable HTTP bridge. This opt-in changes only successful lean `screenshot` responses. The original PNG is carried once as `EmbeddedResource` with `BlobResourceContents`, `mimeType: "image/png"`, and an opaque `urn:` identifier. The identifier is not a URL to fetch; no resource-reading tool, public PNG route, or second image copy is added.
+
+The short screenshot summary and its dimensions/byte-count metadata still accompany the PNG. You can combine this opt-in with `X-Mathematica-MCP-Result-Format: text-content` to keep Gemini’s existing JSON metadata text. The latter header on its own still returns standard `ImageContent`. Neither header authorizes a request. Unmarked HTTP, stdio/DSH, classic screenshots, and other tools retain their existing behavior.
+
+For the local Windows Gemini OAuth bridge, the [source patch helper](scripts/windows/patch_gemini_bridge_screenshot.py) checks the existing forwarding logic, strips client-supplied copies of the new header, and sets it only on the authorized upstream request. Use `check <bridge-server.py>` first, back up that source file, then run `apply <bridge-server.py> --expect-sha256 <reported-digest>`. This does not restart anything or read OAuth state. Reload the updated HTTP backend before enabling the bridge patch, then reload just the bridge. To disable the opt-in, use `rollback` with a fresh digest from `check` and reload the bridge; leave the existing text-content header in place.
+
+The [Gemini transport probe](experiments/gemini-image-probe/README.md#在-gemini-中测试) verified this carrier using independent synthetic challenges. To verify a deployment, open the existing Mathematica app in a fresh Gemini conversation and ask it to read a marker that appears only in the pixels of a synthetic screenshot. Seeing a text summary or a successful HTTP response is not proof of model-side image access.
+
+Windows rollout (2027-01-01): the existing Gemini bridge and HTTP backend were reloaded; the production tunnel, OAuth configuration, and Wolfram kernel were left in place. Public unauthenticated MCP still returns `401` with the original resource and issuer. The reloaded HTTP backend lists the same 12 tools with and without the compatibility headers; a separate DSH capture still returns one standard PNG. Native Gemini pixel verification on the production route is separate and has not yet been performed.
+
 ---
 
 ## Streamable HTTP (HTTP transport)

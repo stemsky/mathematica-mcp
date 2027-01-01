@@ -150,6 +150,21 @@ def _patched_server(source: bytes, probe_port: int, listen_port: int) -> bytes:
         if text.count(expected) != 1:
             raise PreparationError(f"Expected exactly one bridge source anchor: {label}")
         text = text.replace(expected, adapted, 1)
+
+    # The production-only selector is optional for older bridge sources.
+    selector_line = '        fwd_headers[MCP_SCREENSHOT_FORMAT_HEADER] = "embedded-resource"'
+    selectors = re.findall(
+        r"(?mi)^[ \t]*fwd_headers[ \t]*\[[ \t]*"
+        r'(?:MCP_SCREENSHOT_FORMAT_HEADER|["\']x-mathematica-mcp-screenshot-format["\'])'
+        r"[ \t]*\][ \t]*=.*$",
+        text,
+    )
+    if selectors and selectors != [selector_line]:
+        raise PreparationError(
+            "Unexpected bridge screenshot format injection; review the source before preparing a gateway"
+        )
+    if selectors:
+        text = text.replace(f"\n{selector_line}\n", "\n", 1)
     return text.encode("utf-8")
 
 

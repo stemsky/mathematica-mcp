@@ -101,3 +101,7 @@ JSON 模式为单条 `TextContent`，其中 `mimeType` 为 `image/png`、`data` 
 如果后续为 Mathematica 增加兼容模式，可以先比较 `EmbeddedResource`（本次对照证据最完整）与 JSON 文本（必须只发 `TextContent` 时可选），再用接近真实截图大小的无敏合成图复测。不要根据本实验改动现有 Mathematica、DSH 或其他客户端的默认格式。
 
 测试后原/新两条隧道均为 4 条连接，外部匿名 MCP 仍返回 `401`。新应用保留关联；测试连接器是独立的限时运行进程，不是系统服务或开机自启。服务停掉后，账号中的测试隧道和域名条目不会自动消失。
+
+### 退役状态（2027-01-01）
+
+专用连接器、独立 OAuth 网关和探针已关停；`28241`、`18766`、`18765` 均不再监听。原 Mathematica 隧道仍有 4 条连接，原 OAuth 入口的匿名 `/mcp` 仍返回 `401`。没有删除 Cloudflare 命名隧道对象或 DNS 条目。原生 Gemini 的 **Gemini Image Probe** 关联需要单独断开；不能把停掉隧道当成已移除应用。生产兼容开关见 [Mathematica MCP 截图兼容](../../README.md#gemini-embedded-screenshot-compatibility)。

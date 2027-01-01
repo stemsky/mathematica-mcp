@@ -15,6 +15,9 @@ ORIGIN = "https://local-test-fixture.trycloudflare.com"
 NAMED_ORIGIN = "https://gemini-image-probe.bitconcevol.online"
 FAKE_PASSWORD = "mock-value-not-a-secret"
 BRIDGE_SOURCE = gateway.WORKSPACE_ROOT / "gemini-mcp-bridge"
+REPO = Path(__file__).resolve().parents[2]
+FAKE_BRIDGE = REPO / "tests" / "fixtures" / "gemini_bridge_server.py.txt"
+BRIDGE_PATCHER = REPO / "scripts" / "windows" / "patch_gemini_bridge_screenshot.py"
 
 
 class PrepareGatewayTests(unittest.TestCase):
@@ -87,6 +90,38 @@ class PrepareGatewayTests(unittest.TestCase):
         config = json.loads((runtime / "bridge-config.json").read_text(encoding="utf-8"))
         self.assertEqual(config["public_url"], NAMED_ORIGIN)
         self.assertFalse((runtime / "oauth-store.json").exists())
+
+    def test_generated_probe_omits_both_selectors_with_original_or_patched_bridge(self):
+        base = FAKE_BRIDGE.read_bytes()
+        patcher = runpy.run_path(str(BRIDGE_PATCHER))
+        state, patched = patcher["preview"](base)
+        self.assertEqual(state, "unpatched")
+        (self.source / "oauth_store.py").write_text("class OAuthStore:\n    pass\n", encoding="utf-8")
+        for name, contents in (("original", base), ("patched", patched)):
+            with self.subTest(source=name):
+                runtime = self.root / name
+                (self.source / "server.py").write_bytes(contents)
+                with patch.object(gateway.secrets, "token_urlsafe", return_value=FAKE_PASSWORD):
+                    gateway.prepare_gateway(self.source, runtime, NAMED_ORIGIN)
+                server = (runtime / "server.py").read_text(encoding="utf-8")
+                self.assertIn('HTTPConnection("127.0.0.1", 18765, timeout=600)', server)
+                self.assertNotIn("fwd_headers[MCP_RESULT_FORMAT_HEADER] =", server)
+                self.assertNotIn("fwd_headers[MCP_SCREENSHOT_FORMAT_HEADER] =", server)
+                self.assertFalse((runtime / "oauth-store.json").exists())
+
+    def test_drifted_screenshot_injection_is_rejected_before_writing(self):
+        patcher = runpy.run_path(str(BRIDGE_PATCHER))
+        _, source = patcher["preview"](FAKE_BRIDGE.read_bytes())
+        source = source.replace(b' = "embedded-resource"', b' = "unexpected"', 1)
+        (self.source / "server.py").write_bytes(source)
+        (self.source / "oauth_store.py").write_text("class OAuthStore:\n    pass\n", encoding="utf-8")
+        with (
+            patch.object(gateway.secrets, "token_urlsafe") as random,
+            self.assertRaisesRegex(gateway.PreparationError, "Unexpected bridge screenshot format injection"),
+        ):
+            gateway.prepare_gateway(self.source, self.runtime, NAMED_ORIGIN)
+        random.assert_not_called()
+        self.assertFalse(self.runtime.exists())
 
     def test_rejects_non_tunnel_origins_before_any_writes(self):
         for origin in (

@@ -6,6 +6,7 @@ from collections import OrderedDict
 from contextlib import asynccontextmanager
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from uuid import UUID
 
 import anyio
 import pytest
@@ -19,6 +20,8 @@ from mathematica_mcp.config import FeatureFlags
 from mathematica_mcp.http_transport import HttpServerConfig, build_http_app
 from mathematica_mcp.mcp_compat import Image, MCPServer
 
+_EMBEDDED_SCREENSHOT_HEADER = {"X-Mathematica-MCP-Screenshot-Format": "embedded-resource"}
+
 
 def _registered_server(monkeypatch, profile="lean"):
     mcp = MCPServer("screenshot-regression")
@@ -29,8 +32,8 @@ def _registered_server(monkeypatch, profile="lean"):
 
 
 @asynccontextmanager
-async def _client(monkeypatch, profile="lean"):
-    mcp = _registered_server(monkeypatch, profile)
+async def _client(monkeypatch, profile="lean", *, server=None):
+    mcp = _registered_server(monkeypatch, profile) if server is None else server
 
     # Use the registered SDK tools and protocol handler without listeners or
     # the application lifespan. SDK 1 and 2 name the low-level server differently.
@@ -169,6 +172,21 @@ def _http_result(response, request_id):
     return message["result"]
 
 
+def _assert_embedded_png(result, baseline):
+    resource_block = result["content"][0]
+    image, *other_blocks = baseline["content"]
+    assert image["type"] == "image"
+    assert resource_block["type"] == "resource"
+    assert result == {**baseline, "content": [resource_block, *other_blocks]}
+    uri = resource_block["resource"]["uri"]
+    assert resource_block == {
+        "type": "resource",
+        "resource": {"uri": UUID(uri).urn, "mimeType": "image/png", "blob": image["data"]},
+    }
+    assert json.dumps(result).count(image["data"]) == 1
+    return uri
+
+
 @pytest.mark.parametrize(
     ("json_response", "with_middleware"),
     [(False, True), (True, True), (True, False)],
@@ -181,7 +199,9 @@ def test_google_format_is_request_local_in_stateful_http(monkeypatch, tiny_png, 
     if not with_middleware:
         mcp.middleware.remove(srv._lean_text_content_middleware)
     png = tiny_png()
-    monkeypatch.setattr(srv, "screenshot_notebook", AsyncMock(return_value=Image(data=png, format="png")))
+    capture = AsyncMock(return_value=Image(data=png, format="png"))
+    monkeypatch.setattr(srv, "screenshot_notebook", capture)
+    monkeypatch.setattr(cache, "_screenshot_cache", OrderedDict())
     normal_status = AsyncMock(return_value=json.dumps({"connection_mode": "kernel_only", "kernel_version": 15.0}))
     probe_payload = {"success": True, "stage": "complete", "pong": True, "protocol_version": 4}
     probe_ping = AsyncMock(return_value=probe_payload)
@@ -190,6 +210,7 @@ def test_google_format_is_request_local_in_stateful_http(monkeypatch, tiny_png, 
     app = build_http_app(HttpServerConfig(json_response=json_response), server=mcp)
     headers = {"Accept": "application/json, text/event-stream"}
     google = {"X-Mathematica-MCP-Result-Format": "text-content"}
+    embedded_google = {**google, **_EMBEDDED_SCREENSHOT_HEADER}
     wrong_format = {"X-Mathematica-MCP-Result-Format": "structured"}
     with TestClient(app, base_url="http://127.0.0.1:8765") as client:
 
@@ -207,7 +228,7 @@ def test_google_format_is_request_local_in_stateful_http(monkeypatch, tiny_png, 
                 "capabilities": {},
                 "clientInfo": {"name": "offline-test", "version": "1"},
             },
-            google,
+            embedded_google,
         )
         headers["MCP-Protocol-Version"] = _http_result(initialized, 1)["protocolVersion"]
         assert headers["MCP-Protocol-Version"] == "2025-11-25"
@@ -221,7 +242,7 @@ def test_google_format_is_request_local_in_stateful_http(monkeypatch, tiny_png, 
             return _http_result(response, request_id)
 
         tools = _http_result(request(2, "tools/list"), 2)["tools"]
-        google_tools = _http_result(request(3, "tools/list", extra_headers=google), 3)["tools"]
+        google_tools = _http_result(request(3, "tools/list", extra_headers=embedded_google), 3)["tools"]
         assert len(tools) == 12
         assert [tool["name"] for tool in tools if "outputSchema" not in tool] == ["screenshot"]
         screenshot_tool = next(tool for tool in tools if tool["name"] == "screenshot")
@@ -234,9 +255,12 @@ def test_google_format_is_request_local_in_stateful_http(monkeypatch, tiny_png, 
         assert google_tools == (expected_tools if with_middleware else tools)
         assert _http_result(request(4, "tools/list"), 4)["tools"] == tools
 
-        default = call(5, "screenshot")
-        opted_in = call(6, "screenshot", extra_headers=google)
-        assert call(7, "screenshot", extra_headers=wrong_format) == call(8, "screenshot") == default
+        # All variants share one capture. The marker on initialize and on
+        # each successful call must not bleed into the next request or cache.
+        screenshot_args = {"notebook": "test-pinned-notebook", "cache": True}
+        default = call(5, "screenshot", screenshot_args)
+        opted_in = call(6, "screenshot", screenshot_args, google)
+        assert call(7, "screenshot", screenshot_args, wrong_format) == call(8, "screenshot", screenshot_args) == default
         assert default["isError"] is opted_in["isError"] is False
         image, summary = default["content"]
         assert image == {"type": "image", "mimeType": "image/png", "data": base64.b64encode(png).decode()}
@@ -246,9 +270,15 @@ def test_google_format_is_request_local_in_stateful_http(monkeypatch, tiny_png, 
         assert (google_image, google_summary) == (image, summary)
         assert metadata["type"] == "text" and json.loads(metadata["text"]) == default["structuredContent"]
         assert "structuredContent" not in opted_in
+        first = _assert_embedded_png(call(20, "screenshot", screenshot_args, _EMBEDDED_SCREENSHOT_HEADER), default)
+        second = _assert_embedded_png(call(21, "screenshot", screenshot_args, embedded_google), opted_in)
+        assert first != second
+        assert call(22, "screenshot", screenshot_args, {"X-Mathematica-MCP-Screenshot-Format": "other"}) == default
+        assert call(23, "screenshot", screenshot_args) == default
+        assert capture.await_count == 1
 
         guide = call(9, "guide")
-        google_guide = call(10, "guide", extra_headers=google)
+        google_guide = call(10, "guide", extra_headers=embedded_google)
         (text,) = guide["content"]
         assert text["type"] == "text" and json.loads(text["text"])["topic"] == "workflow"
         assert guide["structuredContent"] == {"result": text["text"]}
@@ -257,7 +287,7 @@ def test_google_format_is_request_local_in_stateful_http(monkeypatch, tiny_png, 
         assert google_guide == guide
 
         error = call(11, "screenshot", {"scope": "cell"})
-        assert call(12, "screenshot", {"scope": "cell"}, google) == error
+        assert call(12, "screenshot", {"scope": "cell"}, embedded_google) == error
         assert error["isError"] is True and "structuredContent" not in error
         (error_text,) = error["content"]
         assert "scope=cell requires cell_id" in error_text["text"]
@@ -316,6 +346,81 @@ def test_google_format_preserves_modern_protocol_envelope(monkeypatch):
     assert result["structuredContent"] in (text, {"result": text})
     assert result["resultType"] == "complete" and "_meta" in result
     assert google == {k: v for k, v in result.items() if k != "structuredContent"}
+
+
+@pytest.mark.parametrize(
+    ("profile", "tool", "arguments"),
+    [
+        ("lean", "screenshot", {"scope": "cell", "cell_id": "CellObject[100, 101]"}),
+        ("lean", "screenshot", {"scope": "expression", "expression": "Graphics[Circle[]]"}),
+        ("classic", "screenshot_notebook", {}),
+        ("classic", "screenshot_cell", {"cell_id": "CellObject[100, 101]"}),
+        ("classic", "rasterize_expression", {"expression": "Graphics[Circle[]]"}),
+    ],
+    ids=["lean-cell", "lean-expression", "classic-notebook", "classic-cell", "classic-rasterize"],
+)
+def test_screenshot_format_is_scoped_on_the_modern_wire(monkeypatch, tmp_path, tiny_png, profile, tool, arguments):
+    mcp = _registered_server(monkeypatch, profile)
+    if not hasattr(mcp, "middleware"):
+        pytest.skip("The modern MCP protocol is handled by SDK 2.")
+    png = tiny_png()
+    path = tmp_path / "synthetic-private-name.png"
+
+    async def capture(_command, _arguments):
+        path.write_bytes(png)
+        return {"path": str(path)}
+
+    addon = AsyncMock(side_effect=capture)
+    monkeypatch.setattr(srv, "_addon_result", addon)
+    token = "offline-test-token"
+    app = build_http_app(HttpServerConfig(json_response=True, token=token), server=mcp)
+    version = "2026-07-28"
+    headers = {
+        "Accept": "application/json",
+        "MCP-Protocol-Version": version,
+        "Mcp-Method": "tools/call",
+        "Mcp-Name": tool,
+        "X-Mathematica-MCP-Result-Format": "text-content",
+    }
+    body = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": tool,
+            "arguments": arguments,
+            "_meta": {
+                "io.modelcontextprotocol/protocolVersion": version,
+                "io.modelcontextprotocol/clientCapabilities": {},
+            },
+        },
+    }
+    with TestClient(app, base_url="http://127.0.0.1:8765") as client:
+        marked = {**headers, **_EMBEDDED_SCREENSHOT_HEADER}
+        assert client.post("/mcp", headers=marked, json=body).status_code == 401
+        addon.assert_not_awaited()
+        headers["Authorization"] = f"Bearer {token}"
+        legacy = _http_result(client.post("/mcp", headers=headers, json=body), 1)
+        result = _http_result(client.post("/mcp", headers={**headers, **_EMBEDDED_SCREENSHOT_HEADER}, json=body), 1)
+
+    assert not result["isError"] and result["resultType"] == "complete"
+    assert not path.exists() and addon.await_count == 2
+    image = {"type": "image", "mimeType": "image/png", "data": base64.b64encode(png).decode("ascii")}
+    assert legacy["content"][0] == image
+    if profile == "classic":
+        assert result == legacy and result["content"] == [image]
+    else:
+        _assert_embedded_png(result, legacy)
+
+        async def call_without_http():
+            # Run the same SDK server over its request-less protocol streams
+            # after a marked HTTP call, as used by the stdio transport.
+            async with _client(monkeypatch, server=mcp) as client:
+                return await _wire_result(client, tool, arguments)
+
+        stdio = anyio.run(call_without_http)
+        assert not stdio["isError"] and stdio["content"] == legacy["content"][:-1]
+        assert stdio["structuredContent"] == json.loads(legacy["content"][-1]["text"])
 
 
 @pytest.mark.parametrize(("structured", "redundant"), [("{}", True), ({"result": '{"more":true}'}, False)])

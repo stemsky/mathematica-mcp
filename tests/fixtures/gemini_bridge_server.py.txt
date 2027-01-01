@@ -1,0 +1,70 @@
+"""Synthetic bridge source: no real OAuth, network, or executable listener."""
+import http.client
+import os
+import urllib.parse
+
+from oauth_store import OAuthStore
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(BASE_DIR, "bridge-config.json")
+STORE_PATH = os.path.join(BASE_DIR, "oauth-store.json")
+LOG_PATH = os.path.join(BASE_DIR, "bridge.log")
+STORE = OAuthStore(STORE_PATH, CONFIG_PATH)
+HOP_BY_HOP = {"host", "content-length", "connection"}
+MCP_RESULT_FORMAT_HEADER = "x-mathematica-mcp-result-format"
+
+
+def log_line(_message):
+    pass
+
+
+def page_html(title, body):
+    return title + body
+
+
+class Handler:
+    def _dispatch(self, form):
+        if form:
+            if form.get("action") == "deny":
+                ru = form.get("redirect_uri") or ""
+                sep = "&" if "?" in ru else "?"
+                loc = ru + sep + urllib.parse.urlencode({"error": "access_denied", "state": form.get("state") or ""})
+                self._send_redirect(loc)
+                return
+
+    def _approval(self):
+        body = "<h1>Mathematica MCP 本地授权审批</h1>"
+        body += "请求连接你本机的 Mathematica MCP 服务。"
+        return page_html("Mathematica MCP 授权审批", body)
+
+    def _handle_mcp(self, raw_path, raw_query):
+        if self.command != "OPTIONS" and not STORE.verify_token(self.headers.get("Authorization")):
+            auth_state = "present" if self.headers.get("Authorization") else "missing"
+            log_line(f"MCP 401 unauthorized ({self.command} auth={auth_state})")
+            pub = self._public_url()
+            self._send_json(401, {"error": "unauthorized"}, {
+                "WWW-Authenticate": "Bearer resource_metadata=\"" + pub + "/.well-known/oauth-protected-resource\"",
+                "Access-Control-Allow-Origin": "*",
+            })
+            return
+        body = self._read_body_bytes() if self.command in ("POST", "PUT") else None
+        upstream_path = raw_path + (("?" + raw_query) if raw_query else "")
+        conn = http.client.HTTPConnection("127.0.0.1", 8765, timeout=600)
+        fwd_headers = {}
+        for k, v in self.headers.items():
+            lk = k.lower()
+            if lk in HOP_BY_HOP or lk in ("authorization", MCP_RESULT_FORMAT_HEADER):
+                continue
+            fwd_headers[k] = v
+        # The Google bridge chooses the compatibility format for each request.
+        fwd_headers[MCP_RESULT_FORMAT_HEADER] = "text-content"
+        fwd_headers["Accept-Encoding"] = "identity"
+        fwd_headers["Connection"] = "close"
+        conn.request(self.command, upstream_path, body=body, headers=fwd_headers)
+
+
+if __name__ == "__main__":
+    cfg = STORE.get_config()
+    host = cfg.get("listen_host", "127.0.0.1")
+    port = int(cfg.get("listen_port", 8766))
+    raise RuntimeError("Synthetic fixture must not start a listener")

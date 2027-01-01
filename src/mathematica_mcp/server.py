@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import contextlib
 import contextvars
 import difflib
@@ -10,8 +11,9 @@ import struct
 from collections.abc import Callable
 from inspect import getdoc, signature
 from typing import Annotated, Any, Literal
+from uuid import uuid4
 
-from mcp.types import CallToolResult, TextContent
+from mcp.types import BlobResourceContents, CallToolResult, EmbeddedResource, TextContent
 
 from .cache import (
     _query_cache,
@@ -95,6 +97,7 @@ mcp = MCPServer(
 )
 _CORE_TOOL_REGISTRY: list[tuple[str, Callable[..., Any]]] = []
 _RESULT_FORMAT_HEADER = "x-mathematica-mcp-result-format"
+_SCREENSHOT_FORMAT_HEADER = "x-mathematica-mcp-screenshot-format"
 
 # --- Execution style presets ---
 # style bundles only output_target + mode. sync/max_wait/timeout are orthogonal.
@@ -2343,18 +2346,37 @@ async def screenshot(
     if png is None:
         raise ToolError("No PNG data from Mathematica. Retry the screenshot.")
     width, height = _png_dimensions(png)
-    metadata = {"mimeType": "image/png", "width": width, "height": height, "byteCount": len(png)}
+    mime_type = "image/png"
+    metadata = {"mimeType": mime_type, "width": width, "height": height, "byteCount": len(png)}
+
+    # The transport provides the current HTTP message, not the session's
+    # initialize request. Direct calls and stdio have no HTTP request.
+    request = None
+    if ctx is not None:
+        with contextlib.suppress(ValueError):
+            request = getattr(ctx.request_context, "request", None)
+    headers = getattr(request, "headers", None)
+    # This independent formatting opt-in is specific to lean screenshot.
+    # The inline PNG has no corresponding fetchable or notebook-derived URI.
+    media = (
+        EmbeddedResource(
+            type="resource",
+            resource=BlobResourceContents(
+                uri=f"urn:uuid:{uuid4()}",
+                mimeType=mime_type,
+                blob=base64.b64encode(png).decode("ascii"),
+            ),
+        )
+        if headers is not None and headers.get(_SCREENSHOT_FORMAT_HEADER) == "embedded-resource"
+        else image.to_image_content()
+    )
     content = [
-        image.to_image_content(),
+        media,
         TextContent(type="text", text=f"PNG screenshot: {width} x {height} pixels, {len(png)} bytes."),
     ]
-    if ctx is not None:
-        # A Python-level call may have a Context but no active request. HTTP
-        # supplies the current message's request, not the session's first POST.
-        with contextlib.suppress(ValueError):
-            if _wants_text_content(getattr(ctx.request_context, "request", None)):
-                content.append(TextContent(type="text", text=json.dumps(metadata, separators=(",", ":"))))
-                return content
+    if _wants_text_content(request):
+        content.append(TextContent(type="text", text=json.dumps(metadata, separators=(",", ":"))))
+        return content
     # The SDK 1 and 2 models accept wire aliases even though their Python
     # field names differ. Pre-structured-output SDK 1 can still send both blocks.
     if {"structuredContent", "structured_content"}.isdisjoint(CallToolResult.model_fields):
