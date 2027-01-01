@@ -170,7 +170,9 @@ For the local Windows Gemini OAuth bridge, the [source patch helper](scripts/win
 
 The [Gemini transport probe](experiments/gemini-image-probe/README.md#在-gemini-中测试) verified this carrier using independent synthetic challenges. To verify a deployment, open the existing Mathematica app in a fresh Gemini conversation and ask it to read a marker that appears only in the pixels of a synthetic screenshot. Seeing a text summary or a successful HTTP response is not proof of model-side image access.
 
-Windows rollout (2027-01-01): the existing Gemini bridge and HTTP backend were reloaded; the production tunnel, OAuth configuration, and Wolfram kernel were left in place. Public unauthenticated MCP still returns `401` with the original resource and issuer. The reloaded HTTP backend lists the same 12 tools with and without the compatibility headers; a separate DSH capture still returns one standard PNG. Native Gemini pixel verification on the production route is separate and has not yet been performed.
+In a separate in-process stateful SSE check (SDK 2.4.1, MCP 2025-11-25), the rasterizer was stubbed with a synthetic 1280 × 720 PNG of 136,161 bytes. One session alternated unmarked, text-content only, both markers, and unmarked again. Each response carried the same PNG exactly once; the embedded-resource response body was 70 bytes larger than the text-content-only response. This is a server transport measurement, not a Gemini size limit.
+
+Windows rollout (2027-01-01): the existing Gemini bridge and HTTP backend were reloaded; the production tunnel, OAuth configuration, and Wolfram kernel were left in place. Public unauthenticated MCP still returns `401` with the original resource and issuer. Both HTTP formats list the same 12 tools, and a separate DSH capture still returns one standard PNG. In a blind check through the existing production Mathematica app, the user operated native Gemini and relayed the exact seven-digit marker; it matched an independently computed value that was not included in the prompt. The check used a synthetic expression, not a real notebook screenshot.
 
 ---
 
